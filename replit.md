@@ -1,11 +1,11 @@
 # Jordan National Economic Nowcaster
 
-A BI application to monitor the formal vs. informal economy across all 12 governorates of Jordan, using satellite NTL radiance, OpenSooq marketplace pressure, and official DoS statistics.
+A BI application to monitor the formal vs. informal economy across all 12 governorates of Jordan and their neighborhoods, using satellite NTL radiance, OpenSooq marketplace pressure, spatial permit weighting, and official DoS statistics.
 
 ## Run & Operate
 
 - `cd artifacts/jordan-nowcaster && streamlit run app.py` — run the Streamlit dashboard (port 5000)
-- `python artifacts/jordan-nowcaster/seed_data.py` — re-seed the database with 2026 baseline data
+- `python artifacts/jordan-nowcaster/seed_data.py` — re-seed the database (safe to re-run when empty)
 - `python artifacts/jordan-nowcaster/harvester_marketplace.py` — run the OpenSooq scraper manually
 - Required env: `DATABASE_URL` — Postgres connection string (auto-set by Replit)
 
@@ -14,43 +14,72 @@ A BI application to monitor the formal vs. informal economy across all 12 govern
 - Python 3.11
 - Streamlit 1.45 — dashboard UI
 - PostgreSQL + psycopg2 — data persistence
-- Plotly — interactive charts and maps
-- BeautifulSoup4 + requests — OpenSooq scraper
+- Plotly 5.24 — interactive charts and maps (scatter_map, not scatter_mapbox)
+- BeautifulSoup4 + requests — OpenSooq nested scraper
 
 ## Where things live
 
-- `artifacts/jordan-nowcaster/app.py` — main Streamlit dashboard (source of truth for UI)
-- `artifacts/jordan-nowcaster/analytics.py` — Heat Score engine & shadow economy detection logic
-- `artifacts/jordan-nowcaster/harvester_marketplace.py` — OpenSooq scraper for 12 governorates
-- `artifacts/jordan-nowcaster/db.py` — database helpers
-- `artifacts/jordan-nowcaster/seed_data.py` — seeds 12-week historical baseline data
-- Database tables: `governorates`, `jordan_national_data`, `scraper_runs`
+- `artifacts/jordan-nowcaster/app.py` — main Streamlit dashboard (4-view architecture)
+- `artifacts/jordan-nowcaster/analytics.py` — Heat Score, spatial weighting, hyper-local stress, shadow economy gap
+- `artifacts/jordan-nowcaster/geography.py` — 12 governorates × 45 neighborhoods with coords, types, NTL baselines
+- `artifacts/jordan-nowcaster/harvester_marketplace.py` — nested scraper: gov → neighborhood loop
+- `artifacts/jordan-nowcaster/dos_monitor.py` — DoS jdp.dos.gov.jo macroeconomic indicator fetcher
+- `artifacts/jordan-nowcaster/db.py` — database helpers (gov-level + neighborhood-level queries)
+- `artifacts/jordan-nowcaster/seed_data.py` — seeds 12-week history at both governorate and neighborhood levels
 
-## Architecture decisions
+## Database tables
 
-- Heat Score is a weighted composite (NTL 20%, Urgency 20%, Permit/Bank ratio 25%, Gold 15%, Cash-only 20%) normalised against 2026 national DoS baselines.
-- Shadow Economy flag triggers when permits exceed the 26% national spike AND bank transactions are below 75% of national average — the core Mafraq signal.
-- Informal Construction flag triggers when NTL is elevated (+15% above baseline) AND bank activity is depressed (no mortgage records).
-- Scraper has a live mode (real OpenSooq HTTP requests) and a simulation fallback with deterministic, governorate-calibrated data — simulation is the default to avoid rate-limiting.
-- Historical data covers 12 weekly snapshots seeded at startup, with progressive trend curves for the permit spike, gold surge, and cash liquidity events.
+- `governorates` — 12 governorates with coords
+- `geographic_hierarchy` — 45 neighborhoods (gov → district mapping) with type + NTL baseline
+- `jordan_national_data` — all data points (governorate-level: neighborhood_id IS NULL; neighborhood-level: neighborhood_id IS NOT NULL)
+- `scraper_runs` — harvest audit log
+- `dos_indicators` — DoS macroeconomic snapshots
+- `harvest_schedule` — weekly tracking (last_run_at, next_run_at, status)
 
-## Product
+## Dashboard views
 
-- National Overview: heat map, bar ranking, scatter (permits vs bank TX), signal matrix for all 12 governorates.
-- Governorate Deep-Dive: selectable via sidebar — shows KPIs, risk banner, 12-week trend charts, Heat Score component radar, and vs. national-average metrics.
-- Live 2026 signals integrated: 26% permit spike (DoS Jan-Feb 2026), gold at 96.2 JOD/gram, Armed Forces loan postponement cash surge.
+1. **National** — governorate heat map, ranking bar, shadow economy scatter, 3×permit/gold/cash signal charts, DoS macro dashboard
+2. **Governorate** — zoomable neighborhood heatmap (auto-zoom to bounding box), NTL-weighted permit distribution chart, informality signals matrix
+3. **Neighborhood** — deep-dive with 12-week trends, NTL spatial weighting explainer, radar component breakdown, hyper-local stress flag
+4. **Contrast** — side-by-side two-neighborhood comparison, Shadow Economy Gap score, stacked radar, signal-by-signal bar chart
+
+## Analytics
+
+- **Heat Score** (0–100): NTL 20% + Urgency 20% + Permit/Bank ratio 25% + Gold 15% + Cash-only 20%
+- **Shadow Economy flag**: permits > 1.26× national avg AND bank_tx < 75% of avg
+- **Informal Construction flag**: NTL elevated (+15%) AND bank_tx depressed
+- **Hyper-Local Stress flag**: neighborhood urgency > 1.5× parent governorate average
+- **Spatial permit weighting**: `Nbh Permits = Gov Total × (Nbh NTL / Σ Gov NTL)`
+- **Shadow Economy Gap**: informality index difference between two neighborhoods for contrast view
+
+## 2026 Signals
+
+- +26% building permit spike (DoS Jan-Feb 2026)
+- Gold at 96.2 JOD/gram (May 2026)
+- Armed Forces / Public Security loan postponement → cash-only surge
+
+## Neighborhood typology
+
+| Type       | Urgency | Cash | Barter | Car price | Bank activity |
+|------------|---------|------|--------|-----------|---------------|
+| wealthy    | Low     | Low  | Low    | High      | High          |
+| commercial | Med     | Med  | Low    | Med-high  | High          |
+| industrial | High    | High | Med    | Low       | Med           |
+| informal   | V.high  | V.high | High | Low      | Low           |
+| refugee    | High    | V.high | V.high | Low     | V.low         |
+| border     | High    | High | High   | Med       | Low           |
+| rural      | Low     | Med  | Med    | Low       | Low           |
+| tourism    | Med     | Med  | Low    | High      | Med           |
+
+## Gotchas
+
+- Streamlit config is in `.streamlit/config.toml` — do not change server.port (5000).
+- `seed_data.py` only seeds when `jordan_national_data` is empty.
+- Live scraping from OpenSooq is rate-limited — `use_live=False` is the default.
+- DoS portal at jdp.dos.gov.jo is JS-rendered; direct scraping falls back to 2026 simulated baselines automatically.
+- Weekly tracking: `harvest_schedule` table tracks last/next run. The sidebar shows staleness warnings.
+- Use `px.scatter_map` (not `scatter_mapbox`) with `map_style=` (not `mapbox_style=`) — Plotly 5.22+ deprecation.
 
 ## User preferences
 
 _Populate as you build — explicit user instructions worth remembering across sessions._
-
-## Gotchas
-
-- Streamlit config is in `artifacts/jordan-nowcaster/.streamlit/config.toml` — do not change server.port (5000).
-- `seed_data.py` checks for existing rows before seeding; safe to run multiple times.
-- Live scraping from OpenSooq is rate-limited — use `use_live=False` (default) in development.
-- `pnpm-workspace` Node/TypeScript tooling is separate from the Python Streamlit app.
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details

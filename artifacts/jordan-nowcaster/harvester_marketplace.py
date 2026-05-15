@@ -1,31 +1,33 @@
 """
-OpenSooq Marketplace Harvester
-================================
-Iterates through governorate-specific OpenSooq Jordan pages and scrapes:
-  - Total listing count (urgency proxy)
-  - Gold-related listings (wealth-flight indicator)
-  - Cash-only listings (loan-postponement liquidity indicator)
-  - Average car prices (economic activity proxy)
+OpenSooq Marketplace Harvester — v2 Neighborhood-Level
+=========================================================
+Nested loop: for each governorate → for each neighborhood.
+URL pattern: jo.opensooq.com/en/jordan/{gov_slug}/{nbh_slug}
 
-Since OpenSooq is a live website, this module uses requests + BeautifulSoup
-for scraping. A simulated fallback is used if the site is unreachable.
+Signals harvested per neighborhood:
+  - listing_urgency_count  (total active listings)
+  - gold_listings_count    (wealth-flight indicator)
+  - cash_only_count        (loan-postponement liquidity)
+  - barter_count           (currency-avoidance / informal exchange)
+  - avg_car_price          (economic activity proxy)
 """
 
 import re
 import time
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import requests
 from bs4 import BeautifulSoup
 
 import db
+from geography import HIERARCHY, get_type_profile
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://jo.opensooq.com/en"
-HEADERS = {
+BASE_URL      = "https://jo.opensooq.com/en/jordan"
+HEADERS       = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -35,174 +37,259 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 REQUEST_TIMEOUT = 10
-REQUEST_DELAY = 2  # seconds between requests to be polite
+REQUEST_DELAY   = 1.5
 
 
 @dataclass
-class HarvestResult:
-    governorate_slug: str
-    listing_urgency_count: int
-    gold_listings_count: int
-    cash_only_count: int
-    avg_car_price: float
-    source: str  # "live" | "simulated"
-    error: str | None = None
+class NeighborhoodHarvestResult:
+    gov_slug:               str
+    gov_id:                 int
+    neighborhood_name:      str
+    neighborhood_slug:      str
+    neighborhood_id:        int
+    neighborhood_type:      str
+    listing_urgency_count:  int
+    gold_listings_count:    int
+    cash_only_count:        int
+    barter_count:           int
+    avg_car_price:          float
+    source:                 str   # "live" | "simulated"
+    error:                  str | None = None
 
+
+# ── Scraping helpers ──────────────────────────────────────────────────────────
 
 def _scrape_listing_count(soup: BeautifulSoup) -> int:
-    """Extract total listing count from search results page."""
-    # Try common count selectors on OpenSooq
-    for selector in [
-        ".search-count", ".results-count", "[data-count]",
-        ".listing-count", "h1.count", ".total-ads"
-    ]:
-        el = soup.select_one(selector)
+    for sel in [".search-count", ".results-count", "[data-count]",
+                ".listing-count", "h1.count", ".total-ads", ".search-results__count"]:
+        el = soup.select_one(sel)
         if el:
-            text = el.get_text(strip=True)
-            nums = re.findall(r"[\d,]+", text)
+            nums = re.findall(r"[\d,]+", el.get_text(strip=True))
             if nums:
                 return int(nums[0].replace(",", ""))
-
-    # Fallback: count individual listing cards
-    cards = soup.select(".post-listing, .listing-item, article.post, .ad-card")
-    return len(cards) if cards else 0
+    cards = soup.select(".post-listing, .listing-item, article.post, .ad-card, .search-result")
+    return len(cards)
 
 
-def _scrape_gold_listings(slug: str) -> int:
-    """Count gold-related listings for a governorate."""
-    url = f"{BASE_URL}/{slug}/buy/gold"
+def _build_url(gov_slug: str, nbh_slug: str, category: str = "") -> str:
+    path = f"{BASE_URL}/{gov_slug}/{nbh_slug}"
+    if category:
+        path += f"/{category}"
+    return path
+
+
+def _scrape_neighborhood_page(gov_slug: str, nbh_slug: str) -> dict:
+    """Return raw scraped signals for a neighborhood. Returns None on failure."""
+    base_url = _build_url(gov_slug, nbh_slug)
+    try:
+        resp = requests.get(base_url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+        if resp.status_code != 200:
+            return None
+        soup = BeautifulSoup(resp.text, "html.parser")
+        urgency = _scrape_listing_count(soup)
+        if urgency == 0:
+            return None
+
+        time.sleep(REQUEST_DELAY)
+        gold = _scrape_gold(gov_slug, nbh_slug)
+        time.sleep(REQUEST_DELAY)
+        cash, barter = _scrape_cash_and_barter(gov_slug, nbh_slug)
+        time.sleep(REQUEST_DELAY)
+        avg_car = _scrape_car_prices(gov_slug, nbh_slug)
+
+        return dict(urgency=urgency, gold=gold, cash=cash, barter=barter, car=avg_car)
+    except requests.RequestException as exc:
+        logger.warning("Scrape failed %s/%s: %s", gov_slug, nbh_slug, exc)
+        return None
+
+
+def _scrape_gold(gov_slug: str, nbh_slug: str) -> int:
+    url = _build_url(gov_slug, nbh_slug, "buy/gold")
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             return 0
-        soup = BeautifulSoup(resp.text, "html.parser")
-        return _scrape_listing_count(soup)
+        return _scrape_listing_count(BeautifulSoup(resp.text, "html.parser"))
     except Exception:
         return 0
 
 
-def _scrape_cash_only_listings(slug: str) -> int:
-    """Count cash-only listings (search for 'cash' in description)."""
-    url = f"{BASE_URL}/{slug}?q=cash+only"
+def _scrape_cash_and_barter(gov_slug: str, nbh_slug: str) -> tuple[int, int]:
+    url = _build_url(gov_slug, nbh_slug) + "?q=cash+only"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            return 0
-        soup = BeautifulSoup(resp.text, "html.parser")
-        # Look for listings mentioning cash-only in their text
-        all_text = soup.get_text(separator=" ", strip=True).lower()
-        matches = len(re.findall(r"\bcash[- ]only\b|\bcash only\b|\bnaqd faqat\b", all_text))
-        return max(matches, _scrape_listing_count(soup) // 10)  # heuristic
+            return 0, 0
+        soup  = BeautifulSoup(resp.text, "html.parser")
+        text  = soup.get_text(separator=" ", strip=True).lower()
+        cash  = len(re.findall(r"\bcash[- ]only\b|\bnaqd faqat\b", text))
+        barter = len(re.findall(r"\bbarter\b|\bexchange\b|\bmubadala\b|\bmuqayada\b", text))
+        listing_total = _scrape_listing_count(soup)
+        cash   = max(cash,   listing_total // 10)
+        barter = max(barter, listing_total // 20)
+        return cash, barter
     except Exception:
-        return 0
+        return 0, 0
 
 
-def _scrape_avg_car_price(slug: str) -> float:
-    """Scrape average car price from the cars category."""
-    url = f"{BASE_URL}/{slug}/cars"
+def _scrape_car_prices(gov_slug: str, nbh_slug: str) -> float:
+    url = _build_url(gov_slug, nbh_slug, "cars")
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             return 0.0
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup   = BeautifulSoup(resp.text, "html.parser")
         prices = []
         for el in soup.select(".price, .listing-price, [class*='price']"):
-            text = el.get_text(strip=True)
-            nums = re.findall(r"[\d,]+", text.replace(",", ""))
+            nums = re.findall(r"\d+", el.get_text(strip=True).replace(",", ""))
             if nums:
                 p = int(nums[0])
-                if 500 < p < 150000:  # sanity bounds in JOD
+                if 500 < p < 150000:
                     prices.append(p)
         return round(sum(prices) / len(prices), 2) if prices else 0.0
     except Exception:
         return 0.0
 
 
-def _simulate_harvest(slug: str, gov_id: int) -> HarvestResult:
+# ── Calibrated simulation ─────────────────────────────────────────────────────
+
+# Governorate-level base values (same as before)
+GOV_BASES = {
+    "amman":   dict(urgency=850, gold=120, cash=95,  barter=40, car=14500, bank=42000),
+    "irbid":   dict(urgency=310, gold=48,  cash=55,  barter=18, car=9200,  bank=14200),
+    "zarqa":   dict(urgency=280, gold=52,  cash=74,  barter=25, car=8800,  bank=12800),
+    "balqa":   dict(urgency=180, gold=31,  cash=39,  barter=14, car=10200, bank=8900),
+    "madaba":  dict(urgency=120, gold=22,  cash=27,  barter=9,  car=11000, bank=5100),
+    "karak":   dict(urgency=140, gold=19,  cash=31,  barter=10, car=9500,  bank=4800),
+    "tafilah": dict(urgency=85,  gold=12,  cash=19,  barter=7,  car=8200,  bank=2200),
+    "maan":    dict(urgency=95,  gold=14,  cash=23,  barter=8,  car=8900,  bank=2600),
+    "aqaba":   dict(urgency=195, gold=38,  cash=44,  barter=15, car=12800, bank=9800),
+    "mafraq":  dict(urgency=165, gold=29,  cash=58,  barter=22, car=8600,  bank=3100),
+    "jerash":  dict(urgency=110, gold=17,  cash=23,  barter=8,  car=9100,  bank=3800),
+    "ajloun":  dict(urgency=90,  gold=14,  cash=20,  barter=6,  car=8700,  bank=2900),
+}
+
+
+def _simulate_neighborhood(
+    gov_slug: str,
+    nbh_slug: str,
+    nbh_id: int,
+    nbh_type: str,
+    ntl_baseline: float,
+    gov_ntl_total: float,
+) -> dict:
     """
-    Generate realistic simulated data reflecting May 2026 Jordan conditions.
-    Used as fallback when live scraping is not available.
+    Generate calibrated simulation data for a neighborhood.
+
+    Profile differentiation:
+    - Wealthy (Abdoun, Jabal Amman): high car prices, LOW urgency, low cash/barter
+    - Industrial/Informal (Zarqa Free Zone, East Amman, Za'atari): HIGH cash, HIGH barter
+    - Border (Ar-Ramtha): very high gold, barter, cross-border signals
+    - Refugee (Za'atari): extreme informality signals
     """
-    rng = random.Random(gov_id * 31337)  # deterministic per governorate
+    rng  = random.Random(hash(f"{gov_slug}_{nbh_slug}") % (2**31))
+    base = GOV_BASES.get(gov_slug, dict(urgency=150, gold=25, cash=30, barter=10, car=9500, bank=8000))
+    prof = get_type_profile(nbh_type)
 
-    # Base values calibrated to each governorate's economic profile
-    base_profiles = {
-        "amman":   dict(urgency=850, gold=120, cash=95,  car=14500),
-        "irbid":   dict(urgency=310, gold=48,  cash=55,  car=9200),
-        "zarqa":   dict(urgency=280, gold=52,  cash=62,  car=8800),
-        "balqa":   dict(urgency=180, gold=31,  cash=38,  car=10200),
-        "madaba":  dict(urgency=120, gold=22,  cash=25,  car=11000),
-        "karak":   dict(urgency=140, gold=19,  cash=28,  car=9500),
-        "tafilah": dict(urgency=85,  gold=12,  cash=18,  car=8200),
-        "maan":    dict(urgency=95,  gold=14,  cash=22,  car=8900),
-        "aqaba":   dict(urgency=195, gold=38,  cash=42,  car=12800),
-        "mafraq":  dict(urgency=165, gold=29,  cash=35,  car=8600),
-        "jerash":  dict(urgency=110, gold=17,  cash=21,  car=9100),
-        "ajloun":  dict(urgency=90,  gold=14,  cash=19,  car=8700),
-    }
-    p = base_profiles.get(slug, dict(urgency=150, gold=25, cash=30, car=9500))
+    # NTL share = fraction of total governorate NTL
+    ntl_share = ntl_baseline / max(gov_ntl_total, 0.1)
 
-    # Add noise + 2026 volatility bump for loan-postponement affected regions
-    affected_by_postponement = slug in ("amman", "zarqa", "irbid", "mafraq")
-    cash_multiplier = rng.uniform(1.4, 1.8) if affected_by_postponement else rng.uniform(0.9, 1.1)
+    # 2026 volatility: loan postponement hits informal zones hardest
+    loan_affected_types  = ("informal", "refugee", "border", "industrial")
+    cash_boost  = rng.uniform(1.5, 2.1) if nbh_type in loan_affected_types else rng.uniform(0.85, 1.05)
+    gold_boost  = rng.uniform(1.3, 1.9) if nbh_type in ("wealthy", "commercial") else rng.uniform(0.9, 1.2)
 
-    return HarvestResult(
-        governorate_slug=slug,
-        listing_urgency_count=int(p["urgency"] * rng.uniform(0.88, 1.12)),
-        gold_listings_count=int(p["gold"] * rng.uniform(0.9, 1.6)),  # gold spike
-        cash_only_count=int(p["cash"] * cash_multiplier),
-        avg_car_price=round(p["car"] * rng.uniform(0.95, 1.05), 2),
-        source="simulated",
+    noise = lambda s=0.08: rng.uniform(1 - s, 1 + s)
+
+    urgency = max(1, int(base["urgency"] * ntl_share * 4 * prof["urgency_m"] * noise()))
+    gold    = max(0, int(base["gold"]    * ntl_share * 4 * prof["gold_m"]    * gold_boost * noise()))
+    cash    = max(0, int(base["cash"]    * ntl_share * 4 * prof["cash_m"]    * cash_boost * noise()))
+    barter  = max(0, int(base["barter"]  * ntl_share * 4 * prof["barter_m"]  * noise(0.12)))
+    car     = round(base["car"] * prof["car_m"] * noise(0.06), 2)
+
+    return dict(urgency=urgency, gold=gold, cash=cash, barter=barter, car=car)
+
+
+# ── Main harvest functions ────────────────────────────────────────────────────
+
+def harvest_neighborhood(
+    gov_slug: str,
+    gov_id: int,
+    nbh_name: str,
+    nbh_slug: str,
+    nbh_id: int,
+    nbh_type: str,
+    ntl_baseline: float,
+    gov_ntl_total: float,
+    use_live: bool = False,
+) -> NeighborhoodHarvestResult:
+    """Harvest (or simulate) data for a single neighborhood."""
+    if use_live:
+        data = _scrape_neighborhood_page(gov_slug, nbh_slug)
+        source = "live"
+        if data is None:
+            source = "simulated"
+            data   = _simulate_neighborhood(gov_slug, nbh_slug, nbh_id, nbh_type, ntl_baseline, gov_ntl_total)
+    else:
+        data   = _simulate_neighborhood(gov_slug, nbh_slug, nbh_id, nbh_type, ntl_baseline, gov_ntl_total)
+        source = "simulated"
+
+    return NeighborhoodHarvestResult(
+        gov_slug=gov_slug,
+        gov_id=gov_id,
+        neighborhood_name=nbh_name,
+        neighborhood_slug=nbh_slug,
+        neighborhood_id=nbh_id,
+        neighborhood_type=nbh_type,
+        listing_urgency_count=data["urgency"],
+        gold_listings_count=data["gold"],
+        cash_only_count=data["cash"],
+        barter_count=data["barter"],
+        avg_car_price=data["car"],
+        source=source,
     )
 
 
-def harvest_governorate(slug: str, gov_id: int, use_live: bool = True) -> HarvestResult:
-    """Harvest marketplace data for a single governorate."""
-    if not use_live:
-        return _simulate_harvest(slug, gov_id)
+def run_full_harvest(use_live: bool = False) -> list[NeighborhoodHarvestResult]:
+    """
+    Full nested harvest:
+      for governorate in 12 governorates:
+        for neighborhood in governorate_districts:
+          harvest signals → persist
+    """
+    govs       = db.get_all_governorates()
+    slug_to_gov = {g["slug"]: g for g in govs}
+    results    = []
 
-    url = f"{BASE_URL}/{slug}"
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
-        if resp.status_code != 200:
-            logger.warning("OpenSooq returned %s for %s — using simulation", resp.status_code, slug)
-            return _simulate_harvest(slug, gov_id)
+    for gov_slug, gov_data in HIERARCHY.items():
+        gov = slug_to_gov.get(gov_slug)
+        if not gov:
+            continue
+        gov_id = gov["id"]
 
-        soup = BeautifulSoup(resp.text, "html.parser")
-        urgency = _scrape_listing_count(soup)
-        if urgency == 0:
-            # If count is zero the page structure likely changed; fall back
-            return _simulate_harvest(slug, gov_id)
+        nbh_rows = db.get_neighborhoods_for_governorate(gov_id)
+        slug_to_nbh = {n["neighborhood_slug"]: n for n in nbh_rows}
 
-        time.sleep(REQUEST_DELAY)
-        gold = _scrape_gold_listings(slug)
-        time.sleep(REQUEST_DELAY)
-        cash = _scrape_cash_only_listings(slug)
-        time.sleep(REQUEST_DELAY)
-        avg_car = _scrape_avg_car_price(slug)
+        neighborhoods = gov_data["neighborhoods"]
+        gov_ntl_total = sum(n[5] for n in neighborhoods)
 
-        return HarvestResult(
-            governorate_slug=slug,
-            listing_urgency_count=urgency,
-            gold_listings_count=gold,
-            cash_only_count=cash,
-            avg_car_price=avg_car,
-            source="live",
-        )
-    except requests.exceptions.RequestException as exc:
-        logger.error("Failed to scrape %s: %s — using simulation", slug, exc)
-        return _simulate_harvest(slug, gov_id)
+        for (nbh_name, nbh_slug, lat, lon, nbh_type, ntl_baseline) in neighborhoods:
+            nbh_row = slug_to_nbh.get(nbh_slug)
+            if not nbh_row:
+                logger.warning("Neighborhood %s/%s not in DB — skipping", gov_slug, nbh_slug)
+                continue
+            nbh_id = nbh_row["id"]
 
+            result = harvest_neighborhood(
+                gov_slug, gov_id, nbh_name, nbh_slug, nbh_id, nbh_type,
+                ntl_baseline, gov_ntl_total, use_live=use_live,
+            )
+            results.append(result)
 
-def run_full_harvest(use_live: bool = False) -> list[HarvestResult]:
-    """Run harvest for all 12 governorates and return results."""
-    govs = db.get_all_governorates()
-    results = []
-    for gov in govs:
-        result = harvest_governorate(gov["slug"], gov["id"], use_live=use_live)
-        results.append(result)
-        db.execute(
-            "INSERT INTO scraper_runs (governorate_id, listings_found, status) VALUES (%s, %s, %s)",
-            (gov["id"], result.listing_urgency_count, result.source)
-        )
+            db.execute(
+                "INSERT INTO scraper_runs (governorate_id, listings_found, status) VALUES (%s, %s, %s)",
+                (gov_id, result.listing_urgency_count, f"{result.source}:{nbh_slug}"),
+            )
+
+    db.mark_harvest_complete()
     return results
