@@ -1,0 +1,26 @@
+Project Title: Jordan National Economic Nowcaster (12 Governorates)
+
+Objective: > Build a BI application to monitor the formal vs. informal economy across all 12 governorates of Jordan. The system must ingest satellite radiance, OpenSooq marketplace pressure, and official DoS stats.
+
+Autonomous Requirements:
+
+Governorate Mapping: Create a lookup table for all 12 governorates (Amman, Irbid, Zarqa, Balqa, Madaba, Karak, Tafilah, Ma'an, Aqaba, Mafraq, Jerash, Ajloun).
+
+Database Schema: Use PostgreSQL. Table jordan_national_data must include governorate_id, ntl_value, listing_urgency_count, avg_car_price, and building_permits_count.
+
+Scraper Logic: In harvester_marketplace.py, build a loop that iterates through governorate-specific URLs on OpenSooq (e.g., jo.opensooq.com/en/amman, jo.opensooq.com/en/irbid).
+
+BI Analytics Engine: Calculate a "Governorate Heat Score."
+
+Specific logic: If Building Permits (which are up 26% nationally in 2026) are high in a governorate, but Bank Transactions are low, flag it as a "High Shadow Economy" region.
+
+Dashboard: A Streamlit app with a sidebar to select a specific governorate for a deep-dive analysis.
+
+3. Real-World 2026 Data Signals (Use these in your paper!)
+Since it is May 2026, you have some incredibly strong "volatility" signals right now that will make your correlation tests look like a professional research paper:
+
+The 26% Permit Spike: DoS reported that building permits in Jordan jumped by 26% in the first two months of 2026. If your satellite data shows "new light" in Mafraq but the bank records don't show new mortgages, you have found Informal Construction.
+
+The Gold Standard: Local gold prices hit 96.2 JOD per gram this month. Your scraper should look for people selling items to "buy gold" or using gold as a price reference—this is a classic sign of people moving cash into "hidden" savings.
+
+The Loan Postponement: In May 2026, loans for the Armed Forces and Public Security were postponed. This creates a temporary liquidity spike. Your "Heat Index" should detect a sudden rise in "Cash Only" purchases on OpenSooq this week because people suddenly have more monthly cash on hand.

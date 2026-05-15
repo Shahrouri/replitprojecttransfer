@@ -1,36 +1,44 @@
-# [Project name]
+# Jordan National Economic Nowcaster
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A BI application to monitor the formal vs. informal economy across all 12 governorates of Jordan, using satellite NTL radiance, OpenSooq marketplace pressure, and official DoS statistics.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `cd artifacts/jordan-nowcaster && streamlit run app.py` — run the Streamlit dashboard (port 5000)
+- `python artifacts/jordan-nowcaster/seed_data.py` — re-seed the database with 2026 baseline data
+- `python artifacts/jordan-nowcaster/harvester_marketplace.py` — run the OpenSooq scraper manually
+- Required env: `DATABASE_URL` — Postgres connection string (auto-set by Replit)
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Python 3.11
+- Streamlit 1.45 — dashboard UI
+- PostgreSQL + psycopg2 — data persistence
+- Plotly — interactive charts and maps
+- BeautifulSoup4 + requests — OpenSooq scraper
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/jordan-nowcaster/app.py` — main Streamlit dashboard (source of truth for UI)
+- `artifacts/jordan-nowcaster/analytics.py` — Heat Score engine & shadow economy detection logic
+- `artifacts/jordan-nowcaster/harvester_marketplace.py` — OpenSooq scraper for 12 governorates
+- `artifacts/jordan-nowcaster/db.py` — database helpers
+- `artifacts/jordan-nowcaster/seed_data.py` — seeds 12-week historical baseline data
+- Database tables: `governorates`, `jordan_national_data`, `scraper_runs`
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Heat Score is a weighted composite (NTL 20%, Urgency 20%, Permit/Bank ratio 25%, Gold 15%, Cash-only 20%) normalised against 2026 national DoS baselines.
+- Shadow Economy flag triggers when permits exceed the 26% national spike AND bank transactions are below 75% of national average — the core Mafraq signal.
+- Informal Construction flag triggers when NTL is elevated (+15% above baseline) AND bank activity is depressed (no mortgage records).
+- Scraper has a live mode (real OpenSooq HTTP requests) and a simulation fallback with deterministic, governorate-calibrated data — simulation is the default to avoid rate-limiting.
+- Historical data covers 12 weekly snapshots seeded at startup, with progressive trend curves for the permit spike, gold surge, and cash liquidity events.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- National Overview: heat map, bar ranking, scatter (permits vs bank TX), signal matrix for all 12 governorates.
+- Governorate Deep-Dive: selectable via sidebar — shows KPIs, risk banner, 12-week trend charts, Heat Score component radar, and vs. national-average metrics.
+- Live 2026 signals integrated: 26% permit spike (DoS Jan-Feb 2026), gold at 96.2 JOD/gram, Armed Forces loan postponement cash surge.
 
 ## User preferences
 
@@ -38,7 +46,10 @@ _Populate as you build — explicit user instructions worth remembering across s
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Streamlit config is in `artifacts/jordan-nowcaster/.streamlit/config.toml` — do not change server.port (5000).
+- `seed_data.py` checks for existing rows before seeding; safe to run multiple times.
+- Live scraping from OpenSooq is rate-limited — use `use_live=False` (default) in development.
+- `pnpm-workspace` Node/TypeScript tooling is separate from the Python Streamlit app.
 
 ## Pointers
 
