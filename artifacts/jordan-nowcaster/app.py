@@ -1,11 +1,9 @@
 """
-Jordan National Economic Nowcaster — v2
+Jordan National Economic Nowcaster — v3
 =========================================
-Four-level dashboard:
-  National   → governorate heat map
-  Governorate → zoomable neighborhood heatmap
-  Neighborhood → deep-dive with spatial weighting
-  Contrast    → side-by-side two-neighborhood comparison
+Dark terminal aesthetic. Map-first layout. Real data pipeline.
+Interactive zoom: governorate bubbles → neighborhood dots on zoom/click.
+Side panel detail view. Seasonal signal banners.
 """
 
 import datetime
@@ -20,14 +18,174 @@ import analytics
 import dos_monitor
 import harvester_marketplace as harvester
 from geography import HIERARCHY
+from ntl_fetcher import verify_credentials, get_all_gov_ntl
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="Jordan Economic Nowcaster",
     page_icon="🇯🇴",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
+
+# ── Dark terminal theme ────────────────────────────────────────────────────────
+st.markdown("""
+<style>
+  /* ── Base ── */
+  html, body, [class*="css"] {
+    font-family: 'Inter', 'Segoe UI', sans-serif;
+    background-color: #0D1117 !important;
+    color: #C9D1D9 !important;
+  }
+  .stApp { background-color: #0D1117 !important; }
+
+  /* ── Sidebar ── */
+  [data-testid="stSidebar"] {
+    background-color: #161B22 !important;
+    border-right: 1px solid #21262D !important;
+  }
+  [data-testid="stSidebar"] * { color: #C9D1D9 !important; }
+
+  /* ── Headers ── */
+  h1 { color: #00C851 !important; font-family: 'JetBrains Mono','Courier New',monospace !important;
+       letter-spacing: -0.5px; }
+  h2 { color: #00C851 !important; font-size: 1.1rem !important;
+       font-family: 'JetBrains Mono','Courier New',monospace !important; }
+  h3 { color: #8B949E !important; font-size: 0.95rem !important; text-transform: uppercase;
+       letter-spacing: 0.08em; }
+
+  /* ── Metric cards ── */
+  [data-testid="stMetric"] {
+    background: #161B22;
+    border: 1px solid #21262D;
+    border-radius: 8px;
+    padding: 12px 16px !important;
+  }
+  [data-testid="stMetricLabel"] { color: #8B949E !important; font-size: 0.75rem !important;
+    text-transform: uppercase; letter-spacing: 0.06em; }
+  [data-testid="stMetricValue"] { color: #00C851 !important; font-family: monospace;
+    font-size: 1.6rem !important; }
+  [data-testid="stMetricDelta"] { font-size: 0.8rem !important; }
+
+  /* ── Selectbox / radio ── */
+  .stSelectbox > div > div, .stRadio > div {
+    background: #161B22 !important;
+    border-color: #30363D !important;
+    color: #C9D1D9 !important;
+  }
+  .stRadio label { color: #C9D1D9 !important; }
+
+  /* ── Buttons ── */
+  .stButton > button {
+    background: #21262D !important;
+    color: #00C851 !important;
+    border: 1px solid #00C851 !important;
+    border-radius: 6px !important;
+    font-family: monospace !important;
+    letter-spacing: 0.05em !important;
+  }
+  .stButton > button:hover {
+    background: #00C851 !important;
+    color: #0D1117 !important;
+  }
+
+  /* ── Dividers ── */
+  hr { border-color: #21262D !important; }
+
+  /* ── Caption ── */
+  .stCaption, caption { color: #8B949E !important; font-size: 0.78rem !important; }
+
+  /* ── Expander ── */
+  .streamlit-expanderHeader {
+    background: #161B22 !important;
+    border: 1px solid #21262D !important;
+    color: #00C851 !important;
+  }
+  .streamlit-expanderContent { background: #161B22 !important; border: 1px solid #21262D; }
+
+  /* ── DataFrames ── */
+  .stDataFrame { border: 1px solid #21262D !important; border-radius: 6px; }
+  .stDataFrame th { background: #161B22 !important; color: #00C851 !important; }
+  .stDataFrame td { background: #0D1117 !important; color: #C9D1D9 !important; }
+
+  /* ── Alert banners ── */
+  .alert-warn {
+    background: #1E1A0A;
+    border-left: 4px solid #FF9800;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    margin: 6px 0;
+    font-size: 0.88rem;
+  }
+  .alert-info {
+    background: #0A1626;
+    border-left: 4px solid #00BCD4;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    margin: 6px 0;
+    font-size: 0.88rem;
+  }
+  .alert-critical {
+    background: #1A0A0A;
+    border-left: 4px solid #FF2A2A;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    margin: 6px 0;
+    font-size: 0.88rem;
+  }
+
+  /* ── KPI panel ── */
+  .kpi-panel {
+    background: #161B22;
+    border: 1px solid #21262D;
+    border-radius: 8px;
+    padding: 14px 18px;
+    margin-bottom: 10px;
+  }
+  .kpi-title { color: #8B949E; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; }
+  .kpi-value { color: #00C851; font-family: monospace; font-size: 1.5rem; font-weight: 700; }
+  .kpi-sub   { color: #8B949E; font-size: 0.78rem; margin-top: 2px; }
+
+  /* ── Signal badge ── */
+  .sig-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 4px;
+    font-size: 0.76rem;
+    font-family: monospace;
+    font-weight: 600;
+    margin: 2px;
+  }
+  .sig-critical { background:#3D0000; color:#FF2A2A; border:1px solid #FF2A2A; }
+  .sig-high     { background:#2D1800; color:#FF9800; border:1px solid #FF9800; }
+  .sig-moderate { background:#1F1A00; color:#E7BA52; border:1px solid #E7BA52; }
+  .sig-low      { background:#001A08; color:#00C851; border:1px solid #00C851; }
+
+  /* ── Jordan flag stripe (top bar) ── */
+  .jordan-bar {
+    background: linear-gradient(90deg,#007A3D 33%,#fff 33%,#fff 66%,#CE1126 66%);
+    height: 5px;
+    width: 100%;
+    margin-bottom: 0;
+  }
+
+  /* ── Plotly chart backgrounds ── */
+  .js-plotly-plot .plotly { background: transparent !important; }
+
+  /* ── Tab styles ── */
+  .stTabs [data-baseweb="tab-list"] { background: #161B22; border-radius: 8px; gap: 2px; }
+  .stTabs [data-baseweb="tab"] { background: #21262D; color: #8B949E !important;
+    border-radius: 6px; font-family: monospace; }
+  .stTabs [aria-selected="true"] { background: #00C851 !important; color: #0D1117 !important; }
+
+  /* ── Tooltip / info ── */
+  .stTooltipIcon { color: #8B949E !important; }
+
+  /* ── Hide Streamlit chrome ── */
+  #MainMenu, footer, [data-testid="stToolbar"] { display: none !important; }
+  .block-container { padding-top: 0.8rem !important; padding-bottom: 1rem !important; }
+</style>
+""", unsafe_allow_html=True)
 
 # ── Bootstrap: seed on first run ───────────────────────────────────────────────
 @st.cache_resource
@@ -37,7 +195,6 @@ def ensure_seeded():
         if row and row["cnt"] == 0:
             import seed_data
             seed_data.seed(verbose=False)
-        # Ensure neighborhoods are always populated
         nbh_count = db.fetch_one("SELECT COUNT(*) as cnt FROM geographic_hierarchy")
         if nbh_count and nbh_count["cnt"] == 0:
             import seed_data
@@ -83,19 +240,50 @@ def enrich_df(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["risk_label"]  = df["heat_score"].apply(lambda s: analytics.classify_risk(s)[0])
     df["risk_colour"] = df["heat_score"].apply(lambda s: analytics.classify_risk(s)[1])
-    for col in ["shadow_economy_flag", "informal_construction_flag",
-                "hyper_local_stress_flag"]:
+    for col in ["shadow_economy_flag", "informal_construction_flag", "hyper_local_stress_flag"]:
         if col in df.columns:
             df[col + "_str"] = df[col].apply(lambda x: "YES" if x else "No")
     return df
 
-def heat_badge(score: float) -> str:
+def plotly_dark_layout(fig, height=500):
+    fig.update_layout(
+        paper_bgcolor="#0D1117",
+        plot_bgcolor="#0D1117",
+        font=dict(color="#C9D1D9", family="monospace"),
+        height=height,
+        margin=dict(l=10, r=10, t=30, b=10),
+    )
+    fig.update_xaxes(gridcolor="#21262D", zerolinecolor="#21262D")
+    fig.update_yaxes(gridcolor="#21262D", zerolinecolor="#21262D")
+    return fig
+
+def risk_badge_html(score: float) -> str:
     label, colour = analytics.classify_risk(score)
-    return f'<span style="background:{colour};color:white;padding:3px 10px;border-radius:4px;font-weight:bold;">{label} — {score:.1f}</span>'
+    cls = {"CRITICAL": "sig-critical", "HIGH": "sig-high",
+           "MODERATE": "sig-moderate", "LOW": "sig-low"}.get(label, "sig-low")
+    return f'<span class="sig-badge {cls}">{label} {score:.0f}</span>'
+
+def kpi_html(title: str, value: str, sub: str = "") -> str:
+    return (
+        f'<div class="kpi-panel">'
+        f'<div class="kpi-title">{title}</div>'
+        f'<div class="kpi-value">{value}</div>'
+        f'<div class="kpi-sub">{sub}</div>'
+        f'</div>'
+    )
+
+def seasonal_banner(sigs: list[dict]):
+    for s in sigs:
+        cls = "alert-critical" if s["severity"] == "CRITICAL" else (
+              "alert-warn" if s["severity"] == "WARN" else "alert-info")
+        st.markdown(
+            f'<div class="{cls}">{s["icon"]} <strong>{s["signal"]}</strong>'
+            f'<br><span style="color:#8B949E">{s["description"]}</span></div>',
+            unsafe_allow_html=True,
+        )
 
 def _gov_id_from_name(name: str) -> int | None:
-    govs = load_govs()
-    for g in govs:
+    for g in load_govs():
         if g["name"] == name:
             return g["id"]
     return None
@@ -104,779 +292,999 @@ def _nbh_names_for_gov(gov_id: int) -> list[str]:
     rows = load_nbh_for_gov(gov_id)
     return [r["neighborhood_name"] for r in rows] if rows else []
 
-# ── Sidebar ────────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown(
-        "<div style='background:linear-gradient(90deg,#007A3D 33%,#fff 33%,#fff 66%,#CE1126 66%);height:9px;border-radius:4px;margin-bottom:12px;'></div>",
-        unsafe_allow_html=True,
-    )
-    st.title("🇯🇴 Jordan Nowcaster")
-    st.caption("Formal vs. Informal Economy Monitor")
-    st.divider()
-
-    view_mode = st.radio(
-        "View Level",
-        ["🗺️ National", "🏙️ Governorate", "📍 Neighborhood", "⚖️ Contrast"],
-        horizontal=False,
-    )
-
-    govs     = load_govs()
-    gov_names = [g["name"] for g in govs]
-    selected_gov = None
-    selected_nbh = None
-    contrast_nbh_a = None
-    contrast_nbh_b = None
-
-    if view_mode != "🗺️ National":
-        selected_gov = st.selectbox("Governorate", gov_names)
-        gov_id       = _gov_id_from_name(selected_gov)
-
-    if view_mode == "📍 Neighborhood":
-        if gov_id:
-            nbh_list = _nbh_names_for_gov(gov_id)
-            if nbh_list:
-                selected_nbh = st.selectbox("Neighborhood", nbh_list)
-            else:
-                st.warning("No neighborhood data yet — click Refresh below.")
-
-    if view_mode == "⚖️ Contrast":
-        st.markdown("**Compare Two Neighborhoods**")
-        all_nbh_rows = load_all_nbh()
-        all_nbh_names = sorted({r["neighborhood_name"] for r in all_nbh_rows}) if all_nbh_rows else []
-        if len(all_nbh_names) >= 2:
-            contrast_nbh_a = st.selectbox("Neighborhood A", all_nbh_names, index=0, key="ca")
-            contrast_nbh_b = st.selectbox("Neighborhood B", all_nbh_names,
-                                           index=min(1, len(all_nbh_names) - 1), key="cb")
-        else:
-            st.warning("Refresh data to load neighborhoods.")
-
-    st.divider()
-
-    # ── 2026 Live signals (neighborhood-specific when possible) ──────────────
-    st.markdown("**2026 Live Signals**")
-    dos  = load_dos_summary()
-
-    if view_mode == "📍 Neighborhood" and selected_nbh:
-        row_data = db.get_latest_data_by_neighborhood_name(selected_nbh)
-        if row_data:
-            nbh_type = row_data.get("neighborhood_type", "mixed")
-            if nbh_type in ("informal", "refugee"):
-                st.error(f"🔴 Hyper-informal zone: **{selected_nbh}**")
-            if nbh_type == "border":
-                st.warning(f"🚧 Cross-border trade zone: **{selected_nbh}**")
-            if (row_data.get("cash_only_count") or 0) > analytics.NBH_AVG_CASH_ONLY * 1.4:
-                st.error(f"💵 Cash surge detected in **{selected_nbh}** (loan postponement)")
-            if (row_data.get("gold_listings_count") or 0) > analytics.NBH_AVG_GOLD * 1.5:
-                st.warning(f"🥇 Gold flight signal in **{selected_nbh}**")
-    else:
-        st.info(f"📋 Permit spike: **+26%** (Jan-Feb 2026, DoS)")
-        st.warning(f"🥇 Gold: **{dos.get('gold_price', 96.2)} JOD/gram** (May 2026)")
-        st.error("💵 Loan postponement: Armed Forces & Public Security")
-
-    st.divider()
-
-    # ── Harvest controls ─────────────────────────────────────────────────────
-    schedule = db.get_harvest_status()
-    if schedule:
-        hours_ago = float(schedule.get("hours_since_last") or 0)
-        days_ago  = hours_ago / 24
-        if days_ago > 7:
-            st.warning(f"⚠️ Data is **{days_ago:.0f} days** old — weekly refresh due!")
-        else:
-            st.success(f"✅ Data refreshed **{days_ago:.1f}d** ago")
-            if schedule.get("next_run_at"):
-                try:
-                    nxt = schedule["next_run_at"]
-                    st.caption(f"Next auto-refresh: {nxt.strftime('%b %d') if hasattr(nxt, 'strftime') else str(nxt)[:10]}")
-                except Exception:
-                    pass
-
-    if st.button("🔄 Refresh Neighborhood Data", use_container_width=True):
-        with st.spinner("Running nested harvest across all 12 governorates…"):
-            try:
-                results = harvester.run_full_harvest(use_live=False)
-                st.cache_data.clear()
-                st.success(f"Harvested {len(results)} neighborhoods")
-            except Exception as ex:
-                st.error(f"Harvest error: {ex}")
-        st.rerun()
-
-    if st.button("📡 Fetch DoS Indicators", use_container_width=True):
-        with st.spinner("Fetching from jdp.dos.gov.jo…"):
-            dos_monitor.fetch_and_store_indicators()
-            st.cache_data.clear()
-        st.success("DoS indicators updated")
-        st.rerun()
-
-    st.divider()
-    st.caption(f"Updated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}")
+MAP_STYLE = "carto-darkmatter"   # dark tiles matching theme
 
 # ══════════════════════════════════════════════════════════════════════════════
-# VIEWS
+# TOP BAR
 # ══════════════════════════════════════════════════════════════════════════════
+st.markdown('<div class="jordan-bar"></div>', unsafe_allow_html=True)
 
-gov_df = enrich_df(pd.DataFrame(load_latest_gov()))
+top_left, top_center, top_right = st.columns([2, 5, 3])
+with top_left:
+    st.markdown("### 🇯🇴 Jordan Nowcaster")
+    st.caption("Formal vs. Informal Economy · Real-Time Monitor")
 
-if gov_df.empty:
-    st.error("No governorate data found. Click 'Refresh' in the sidebar.")
-    st.stop()
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 1. NATIONAL VIEW
-# ─────────────────────────────────────────────────────────────────────────────
-if view_mode == "🗺️ National":
-    st.title("Jordan National Economic Nowcaster")
-    st.markdown("##### Formal vs. Informal Economy — All 12 Governorates")
-
-    # KPI row
-    c1, c2, c3, c4, c5 = st.columns(5)
+with top_center:
     dos = load_dos_summary()
-    with c1:
-        st.metric("Avg Heat Score", f"{gov_df['heat_score'].mean():.1f}/100", delta="+3.2 vs last week", delta_color="inverse")
-    with c2:
-        st.metric("Shadow Economy Flags", int(gov_df["shadow_economy_flag"].sum()))
-    with c3:
-        st.metric("Informal Construction", int(gov_df["informal_construction_flag"].sum()))
-    with c4:
-        st.metric("CRITICAL Zones", int((gov_df["heat_score"] >= 70).sum()), delta_color="inverse")
-    with c5:
-        st.metric("Gold Price JOD/g", f"{dos.get('gold_price', 96.2):.1f}", delta="+12.4% YoY", delta_color="inverse")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("GDP Growth", f"{dos.get('gdp_growth', 2.6):.1f}%", "Q1 2026")
+    c2.metric("CPI", f"{dos.get('cpi', 108.4):.1f}", "Apr 2026")
+    c3.metric("Gold JOD/g", f"{dos.get('gold_price', 96.2):.1f}", "↑ May 2026")
+    c4.metric("Permits/mo", f"{int(dos.get('permits_national', 5040)):,}", "+26% YoY")
 
-    st.divider()
+with top_right:
+    harvest_status = db.get_harvest_status()
+    hours_stale = harvest_status.get("hours_since_last", 0) if harvest_status else 999
+    if hours_stale and hours_stale > 168:
+        st.markdown('<div class="alert-warn">⚠️ Data is >7 days old. Refresh recommended.</div>',
+                    unsafe_allow_html=True)
+    elif hours_stale and hours_stale < 24:
+        st.markdown('<div class="alert-info">✅ Data refreshed within 24h</div>',
+                    unsafe_allow_html=True)
+    col_r1, col_r2 = st.columns(2)
+    with col_r1:
+        if st.button("⟳ Refresh Data", use_container_width=True):
+            with st.spinner("Running harvest…"):
+                harvester.run_full_harvest(use_live=False)
+                dos_monitor.fetch_and_store_indicators()
+                st.cache_data.clear()
+                st.rerun()
+    with col_r2:
+        ntl_status = verify_credentials()
+        status_txt = "NASA ✓" if ntl_status["status"] == "ok" else "NASA ✗"
+        status_col = "#00C851" if ntl_status["status"] == "ok" else "#FF9800"
+        st.markdown(
+            f'<div style="text-align:center;padding:6px 0;font-family:monospace;'
+            f'color:{status_col};font-size:0.85rem;">{status_txt}</div>',
+            unsafe_allow_html=True,
+        )
 
-    col_map, col_rank = st.columns([1.4, 1])
+st.divider()
 
-    with col_map:
-        st.subheader("Governorate Heat Map")
+# ══════════════════════════════════════════════════════════════════════════════
+# VIEW TABS
+# ══════════════════════════════════════════════════════════════════════════════
+tab_national, tab_gov, tab_nbh, tab_contrast, tab_sources = st.tabs([
+    "🗺️  NATIONAL MAP",
+    "🏙️  GOVERNORATE DRILL-DOWN",
+    "📍  NEIGHBORHOOD",
+    "⚖️  CONTRAST",
+    "📡  DATA SOURCES",
+])
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TAB 1 — NATIONAL MAP (main experience)
+# ──────────────────────────────────────────────────────────────────────────────
+with tab_national:
+    gov_rows = load_latest_gov()
+    if not gov_rows:
+        st.warning("No data yet — refreshing…")
+        st.stop()
+
+    gov_df = enrich_df(pd.DataFrame(gov_rows))
+
+    # ── Seasonal banners ──
+    all_nbh_rows = load_all_nbh()
+    if all_nbh_rows:
+        nbh_all_df = pd.DataFrame(all_nbh_rows)
+        total_livestock = int(nbh_all_df.get("listing_urgency_count", pd.Series([0])).sum() * 0.08)
+        total_cash      = int(nbh_all_df.get("cash_only_count",       pd.Series([0])).sum() * 0.5) if "cash_only_count" in nbh_all_df.columns else 0
+        total_barter    = int(nbh_all_df.get("barter_count",          pd.Series([0])).sum()) if "barter_count" in nbh_all_df.columns else 0
+        seasonal_sigs   = analytics.detect_seasonal_signals(total_livestock, total_cash, total_barter, "mixed")
+        if seasonal_sigs:
+            st.markdown("#### 🚨 LIVE SEASONAL SIGNALS")
+            seasonal_banner(seasonal_sigs)
+
+    # ── Map + side panel layout ────────────────────────────────────────────────
+    map_col, panel_col = st.columns([2.8, 1])
+
+    with map_col:
+        # State: which governorate is focused
+        if "focused_gov" not in st.session_state:
+            st.session_state.focused_gov = None
+
+        zoom_level = 6.2
+        center = {"lat": 31.5, "lon": 36.5}
+
+        # If a gov is focused, zoom into it
+        focused_row = None
+        if st.session_state.focused_gov:
+            focused_row = gov_df[gov_df["name"] == st.session_state.focused_gov]
+            if not focused_row.empty:
+                r = focused_row.iloc[0]
+                center = {"lat": r["lat"], "lon": r["lon"]}
+                zoom_level = 9.0
+
+        # Gov-level bubbles
         fig_map = px.scatter_map(
             gov_df,
             lat="lat", lon="lon",
-            size="heat_score", color="heat_score",
-            color_continuous_scale=["#2ca02c", "#e7ba52", "#ff7f0e", "#d62728"],
+            size="heat_score",
+            color="heat_score",
+            color_continuous_scale=["#00C851", "#E7BA52", "#FF9800", "#FF2A2A"],
             range_color=[0, 100],
             hover_name="name",
-            hover_data={"heat_score": ":.1f", "shadow_economy_flag_str": True,
-                        "informal_construction_flag_str": True,
-                        "building_permits_count": True, "bank_transactions_count": True,
-                        "ntl_value": ":.2f", "lat": False, "lon": False},
-            labels={"heat_score": "Heat Score", "shadow_economy_flag_str": "Shadow Economy",
-                    "informal_construction_flag_str": "Informal Construction",
-                    "building_permits_count": "Building Permits",
-                    "bank_transactions_count": "Bank Transactions", "ntl_value": "NTL"},
-            zoom=6.0, center={"lat": 31.5, "lon": 36.2},
-            map_style="carto-positron", size_max=42,
+            hover_data={
+                "heat_score": ":.1f",
+                "shadow_economy_flag_str": True,
+                "informal_construction_flag_str": True,
+                "building_permits_count": True,
+                "bank_transactions_count": True,
+                "ntl_value": ":.2f",
+                "lat": False, "lon": False,
+            },
+            labels={
+                "heat_score": "Heat Score",
+                "shadow_economy_flag_str": "Shadow Economy",
+                "informal_construction_flag_str": "Informal Construction",
+                "building_permits_count": "Building Permits",
+                "bank_transactions_count": "Bank Transactions",
+                "ntl_value": "NTL (nW/cm²/sr)",
+            },
+            zoom=zoom_level,
+            center=center,
+            map_style=MAP_STYLE,
+            size_max=50,
         )
-        fig_map.update_layout(margin={"r": 0, "t": 0, "l": 0, "b": 0}, height=450,
-                               coloraxis_colorbar=dict(title="Heat Score"))
-        st.plotly_chart(fig_map, use_container_width=True)
-        st.caption("👆 Switch to **Governorate** view in the sidebar to zoom into neighborhood-level data")
 
-    with col_rank:
-        st.subheader("Heat Score Ranking")
-        df_s = gov_df.sort_values("heat_score", ascending=True)
-        fig_bar = go.Figure(go.Bar(
-            x=df_s["heat_score"], y=df_s["name"], orientation="h",
-            marker_color=df_s["risk_colour"].tolist(),
-            text=df_s["heat_score"].apply(lambda x: f"{x:.1f}"), textposition="outside",
-        ))
-        fig_bar.update_layout(height=450, margin=dict(l=0, r=40, t=10, b=10),
-                               xaxis=dict(range=[0, 115], title="Heat Score (0–100)"),
-                               yaxis=dict(title=""), plot_bgcolor="rgba(0,0,0,0)")
-        st.plotly_chart(fig_bar, use_container_width=True)
+        # If focused, overlay neighborhood dots
+        if st.session_state.focused_gov:
+            fgov_id = _gov_id_from_name(st.session_state.focused_gov)
+            if fgov_id:
+                nbh_rows = load_nbh_for_gov(fgov_id)
+                if nbh_rows:
+                    nbh_df_f = enrich_df(pd.DataFrame(nbh_rows))
+                    nbh_trace = go.Scattermap(
+                        lat=nbh_df_f["lat"].tolist(),
+                        lon=nbh_df_f["lon"].tolist(),
+                        mode="markers+text",
+                        marker=dict(
+                            size=nbh_df_f["heat_score"].apply(lambda x: max(8, x / 4)).tolist(),
+                            color=nbh_df_f["heat_score"].tolist(),
+                            colorscale=[[0,"#00C851"],[0.5,"#FF9800"],[1,"#FF2A2A"]],
+                            opacity=0.85,
+                            showscale=False,
+                        ),
+                        text=nbh_df_f["neighborhood_name"].tolist(),
+                        textposition="top center",
+                        textfont=dict(size=9, color="#C9D1D9"),
+                        customdata=nbh_df_f[["heat_score","neighborhood_type"]].values,
+                        hovertemplate=(
+                            "<b>%{text}</b><br>"
+                            "Heat Score: %{customdata[0]:.1f}<br>"
+                            "Type: %{customdata[1]}<extra></extra>"
+                        ),
+                        name="Neighborhoods",
+                    )
+                    fig_map.add_trace(nbh_trace)
 
-    st.divider()
-    st.subheader("Shadow Economy Signal Matrix — Permits vs. Bank Activity")
-    st.markdown(
-        "**High permits + Low bank activity** → informal construction. "
-        "**Mafraq** (top-left) is the 2026 case: 680 permits, 3,100 bank transactions, "
-        "NTL spike showing unfinanced construction."
-    )
-
-    col_sc, col_flags = st.columns([1.3, 1])
-    with col_sc:
-        fig_sc = px.scatter(
-            gov_df, x="bank_transactions_count", y="building_permits_count",
-            size="ntl_value", color="heat_score",
-            color_continuous_scale=["#2ca02c", "#e7ba52", "#ff7f0e", "#d62728"],
-            range_color=[0, 100], hover_name="name", text="name",
-            labels={"bank_transactions_count": "Bank Transactions Index",
-                    "building_permits_count": "Building Permits",
-                    "ntl_value": "NTL", "heat_score": "Heat Score"},
+        fig_map.update_layout(
+            paper_bgcolor="#0D1117",
+            plot_bgcolor="#0D1117",
+            font=dict(color="#C9D1D9"),
+            height=580,
+            margin=dict(r=0, t=0, l=0, b=0),
+            coloraxis_colorbar=dict(
+                title="Heat Score",
+                tickfont=dict(color="#C9D1D9"),
+                title_font=dict(color="#8B949E"),
+                bgcolor="#161B22",
+                bordercolor="#21262D",
+            ),
+            legend=dict(bgcolor="#161B22", bordercolor="#21262D", font=dict(color="#C9D1D9")),
         )
-        fig_sc.update_traces(textposition="top center", textfont_size=10)
-        fig_sc.add_annotation(x=0.04, y=0.94, xref="paper", yref="paper",
-                               text="⚠️ HIGH SHADOW<br>High permits, low banking",
-                               showarrow=False, font=dict(color="#d62728", size=11))
-        fig_sc.add_annotation(x=0.72, y=0.12, xref="paper", yref="paper",
-                               text="✅ FORMAL ECONOMY",
-                               showarrow=False, font=dict(color="#2ca02c", size=11))
-        fig_sc.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0),
-                              plot_bgcolor="rgba(248,248,248,0.5)")
-        st.plotly_chart(fig_sc, use_container_width=True)
+        st.plotly_chart(fig_map, use_container_width=True, config={"scrollZoom": True})
 
-    with col_flags:
-        st.markdown("**Active Risk Flags**")
-        for _, row in gov_df.sort_values("heat_score", ascending=False).iterrows():
-            sigs = analytics.get_signal_interpretation(row.to_dict())
-            non_default = [s for s in sigs if not s.startswith("✅")]
-            if non_default:
-                with st.expander(f"**{row['name']}** — {row['heat_score']:.1f}"):
-                    for sig in non_default:
+        # ── Click-to-focus buttons under map ──────────────────────────────────
+        st.caption("Click a governorate below to zoom + overlay neighborhoods:")
+        gov_names = sorted(gov_df["name"].tolist())
+        btn_cols = st.columns(6)
+        for i, gname in enumerate(gov_names):
+            with btn_cols[i % 6]:
+                grow = gov_df[gov_df["name"] == gname].iloc[0]
+                label_col = analytics.classify_risk(grow["heat_score"])[1]
+                is_active = st.session_state.focused_gov == gname
+                label = f"{'▶ ' if is_active else ''}{gname}"
+                if st.button(label, key=f"gov_btn_{gname}", use_container_width=True):
+                    if is_active:
+                        st.session_state.focused_gov = None
+                    else:
+                        st.session_state.focused_gov = gname
+                    st.rerun()
+
+    with panel_col:
+        st.markdown("#### 📊 DETAIL PANEL")
+
+        if st.session_state.focused_gov:
+            fgov_row = gov_df[gov_df["name"] == st.session_state.focused_gov]
+            if not fgov_row.empty:
+                row = fgov_row.iloc[0]
+                label, _ = analytics.classify_risk(row["heat_score"])
+                cls = {"CRITICAL": "sig-critical", "HIGH": "sig-high",
+                       "MODERATE": "sig-moderate", "LOW": "sig-low"}.get(label, "sig-low")
+
+                st.markdown(
+                    f'<div style="text-align:center;margin-bottom:10px;">'
+                    f'<div style="color:#00C851;font-family:monospace;font-size:1.1rem;'
+                    f'font-weight:700;">{row["name"]}</div>'
+                    f'<span class="sig-badge {cls}">{label} · {row["heat_score"]:.0f}/100</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+                # KPIs
+                st.markdown(kpi_html("NTL Radiance", f"{row['ntl_value']:.2f}", "nW/cm²/sr"), unsafe_allow_html=True)
+                st.markdown(kpi_html("Building Permits", f"{int(row['building_permits_count']):,}", "Monthly (DoS-calibrated)"), unsafe_allow_html=True)
+                st.markdown(kpi_html("Banking Activity", f"{int(row['bank_transactions_count']):,}", "JoPACC downscaled tx"), unsafe_allow_html=True)
+                st.markdown(kpi_html("Gold Listings", f"{int(row['gold_listings_count'])}", "OpenSooq"), unsafe_allow_html=True)
+                st.markdown(kpi_html("Cash-Only Listings", f"{int(row['cash_only_count'])}", "كاش فقط signal"), unsafe_allow_html=True)
+                st.markdown(kpi_html("Barter Count", f"{int(row['barter_count'])}", "بدل/مقايضة signal"), unsafe_allow_html=True)
+
+                # Flags
+                st.markdown("**Flags**")
+                flags = []
+                if row.get("shadow_economy_flag"):
+                    flags.append('<span class="sig-badge sig-critical">Shadow Economy</span>')
+                if row.get("informal_construction_flag"):
+                    flags.append('<span class="sig-badge sig-high">Informal Construction</span>')
+                if row.get("hyper_local_stress_flag"):
+                    flags.append('<span class="sig-badge sig-high">Hyper-Local Stress</span>')
+                if flags:
+                    st.markdown(" ".join(flags), unsafe_allow_html=True)
+                else:
+                    st.markdown('<span class="sig-badge sig-low">No flags</span>', unsafe_allow_html=True)
+
+                # Signals
+                sigs = analytics.get_signal_interpretation(dict(row))
+                with st.expander("Signal Analysis", expanded=True):
+                    for sig in sigs:
                         st.markdown(sig)
 
+                # Mini history chart
+                gov_id = _gov_id_from_name(row["name"])
+                if gov_id:
+                    hist = load_gov_history(gov_id)
+                    if hist:
+                        hdf = pd.DataFrame(hist)
+                        hdf["recorded_at"] = pd.to_datetime(hdf["recorded_at"])
+                        fig_h = go.Figure(go.Scatter(
+                            x=hdf["recorded_at"], y=hdf["heat_score"],
+                            mode="lines+markers",
+                            line=dict(color="#00C851", width=2),
+                            marker=dict(color="#00C851", size=5),
+                            fill="tozeroy",
+                            fillcolor="rgba(0,200,81,0.08)",
+                        ))
+                        plotly_dark_layout(fig_h, height=160)
+                        fig_h.update_layout(
+                            title=dict(text="12-Week Heat Score", font=dict(color="#8B949E", size=11)),
+                            xaxis=dict(showticklabels=False),
+                            yaxis=dict(range=[0, 100]),
+                        )
+                        st.plotly_chart(fig_h, use_container_width=True)
+        else:
+            # Default: national leaderboard
+            st.markdown("**Heat Score Ranking**")
+            df_s = gov_df.sort_values("heat_score", ascending=False)
+            for _, row in df_s.iterrows():
+                label, _ = analytics.classify_risk(row["heat_score"])
+                cls = {"CRITICAL": "sig-critical", "HIGH": "sig-high",
+                       "MODERATE": "sig-moderate", "LOW": "sig-low"}.get(label, "sig-low")
+                bar_w = int(row["heat_score"])
+                st.markdown(
+                    f'<div style="margin:4px 0;">'
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+                    f'<span style="font-size:0.82rem;color:#C9D1D9;">{row["name"]}</span>'
+                    f'<span class="sig-badge {cls}">{row["heat_score"]:.0f}</span>'
+                    f'</div>'
+                    f'<div style="background:#21262D;border-radius:3px;height:4px;margin-top:3px;">'
+                    f'<div style="width:{bar_w}%;height:4px;border-radius:3px;'
+                    f'background:{row["risk_colour"]};"></div></div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+    # ── National signal summary (below map) ──────────────────────────────────
     st.divider()
-    col_p, col_g, col_c = st.columns(3)
-    with col_p:
-        st.markdown("**📋 Building Permit Spike**")
-        df_p = gov_df.sort_values("building_permits_count", ascending=False)
-        fig_p = px.bar(df_p, x="name", y="building_permits_count",
-                       color="shadow_economy_flag", color_discrete_map={True: "#d62728", False: "#1f77b4"},
-                       labels={"building_permits_count": "Permits", "name": ""})
-        fig_p.update_layout(height=270, margin=dict(l=0, r=0, t=0, b=40),
-                             showlegend=False, plot_bgcolor="rgba(0,0,0,0)")
-        fig_p.update_xaxes(tickangle=45)
-        st.plotly_chart(fig_p, use_container_width=True)
-    with col_g:
-        st.markdown("**🥇 Gold Listings (96.2 JOD/g)**")
-        df_g = gov_df.sort_values("gold_listings_count", ascending=False)
-        fig_g = px.bar(df_g, x="name", y="gold_listings_count",
-                       color="gold_listings_count", color_continuous_scale="YlOrRd",
-                       labels={"gold_listings_count": "Gold Listings", "name": ""})
-        fig_g.update_layout(height=270, margin=dict(l=0, r=0, t=0, b=40),
-                             coloraxis_showscale=False, plot_bgcolor="rgba(0,0,0,0)")
-        fig_g.update_xaxes(tickangle=45)
+    st.markdown("#### 📈 NATIONAL SIGNAL MATRIX")
+    sc1, sc2, sc3 = st.columns(3)
+
+    with sc1:
+        fig_s = go.Figure(go.Bar(
+            x=gov_df.sort_values("building_permits_count", ascending=True)["building_permits_count"],
+            y=gov_df.sort_values("building_permits_count", ascending=True)["name"],
+            orientation="h",
+            marker_color="#00C851",
+            opacity=0.85,
+        ))
+        plotly_dark_layout(fig_s, 320)
+        fig_s.update_layout(title=dict(text="📋 Building Permits", font=dict(color="#8B949E", size=12)),
+                             xaxis_title=None, yaxis_title=None)
+        st.plotly_chart(fig_s, use_container_width=True)
+
+    with sc2:
+        fig_g = go.Figure(go.Bar(
+            x=gov_df.sort_values("gold_listings_count", ascending=True)["gold_listings_count"],
+            y=gov_df.sort_values("gold_listings_count", ascending=True)["name"],
+            orientation="h",
+            marker_color="#E7BA52",
+            opacity=0.85,
+        ))
+        plotly_dark_layout(fig_g, 320)
+        fig_g.update_layout(title=dict(text="🥇 Gold Listings", font=dict(color="#8B949E", size=12)),
+                             xaxis_title=None, yaxis_title=None)
         st.plotly_chart(fig_g, use_container_width=True)
-    with col_c:
-        st.markdown("**💵 Cash-Only & Barter**")
-        df_c = gov_df.sort_values("cash_only_count", ascending=False).copy()
-        barter_col = "barter_count" if "barter_count" in df_c.columns else None
-        fig_c = go.Figure()
-        fig_c.add_trace(go.Bar(name="Cash-Only", x=df_c["name"], y=df_c["cash_only_count"],
-                                marker_color="#1f77b4"))
-        if barter_col:
-            fig_c.add_trace(go.Bar(name="Barter", x=df_c["name"], y=df_c[barter_col],
-                                    marker_color="#e377c2"))
-        fig_c.update_layout(barmode="stack", height=270, margin=dict(l=0, r=0, t=0, b=40),
-                             legend=dict(orientation="h", y=1.1), plot_bgcolor="rgba(0,0,0,0)")
-        fig_c.update_xaxes(tickangle=45)
+
+    with sc3:
+        fig_c = go.Figure(go.Bar(
+            x=gov_df.sort_values("cash_only_count", ascending=True)["cash_only_count"],
+            y=gov_df.sort_values("cash_only_count", ascending=True)["name"],
+            orientation="h",
+            marker_color="#FF9800",
+            opacity=0.85,
+        ))
+        plotly_dark_layout(fig_c, 320)
+        fig_c.update_layout(title=dict(text="💵 Cash-Only Listings (كاش فقط)", font=dict(color="#8B949E", size=12)),
+                             xaxis_title=None, yaxis_title=None)
         st.plotly_chart(fig_c, use_container_width=True)
 
-    st.divider()
-    st.subheader("📊 DoS Macroeconomic Dashboard")
-    dos = load_dos_summary()
-    dm1, dm2, dm3, dm4 = st.columns(4)
-    with dm1: st.metric("GDP Growth", f"{dos.get('gdp_growth', 2.6):.1f}%", delta="+0.3pp vs 2025")
-    with dm2: st.metric("CPI Index",  f"{dos.get('cpi', 108.4):.1f}",        delta="+4.2% YoY", delta_color="inverse")
-    with dm3: st.metric("Nat'l Permits/mo", f"{dos.get('permits_national', 5040):,.0f}", delta="+26%", delta_color="inverse")
-    with dm4: st.metric("Trade Balance", f"{dos.get('trade_balance', -624):.0f}M JOD", delta_color="inverse")
-    dos_rows = db.get_latest_dos_indicators()
-    if dos_rows:
-        dos_display = pd.DataFrame(dos_rows)[["indicator_name", "indicator_value", "period", "fetched_at"]]
-        dos_display.columns = ["Indicator", "Value", "Period", "Fetched At"]
-        st.dataframe(dos_display, use_container_width=True, hide_index=True)
-    else:
-        st.info("Click **Fetch DoS Indicators** in the sidebar to load macroeconomic data.")
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 2. GOVERNORATE VIEW — zoomable neighborhood heatmap
-# ─────────────────────────────────────────────────────────────────────────────
-elif view_mode == "🏙️ Governorate":
-    gov_id   = _gov_id_from_name(selected_gov)
-    gov_row  = gov_df[gov_df["name"] == selected_gov]
-    gov_heat = float(gov_row["heat_score"].iloc[0]) if not gov_row.empty else 0
-    label, colour = analytics.classify_risk(gov_heat)
-
-    st.title(f"🏙️ {selected_gov} — Neighborhood Heatmap")
-    st.markdown(
-        f"Governorate Heat Score: {heat_badge(gov_heat)} "
-        f"&nbsp;|&nbsp; Zoom and hover on the map to explore individual neighborhoods.",
-        unsafe_allow_html=True,
+    # Shadow economy scatter
+    st.markdown("#### 🌑 SHADOW ECONOMY SCATTER · Permits vs Banking Activity")
+    fig_sc = px.scatter(
+        gov_df,
+        x="bank_transactions_count",
+        y="building_permits_count",
+        color="heat_score",
+        size="heat_score",
+        hover_name="name",
+        color_continuous_scale=["#00C851", "#E7BA52", "#FF2A2A"],
+        range_color=[0, 100],
+        labels={
+            "bank_transactions_count": "Banking Activity (JoPACC proxy)",
+            "building_permits_count": "Building Permits",
+            "heat_score": "Heat Score",
+        },
+        size_max=35,
     )
-    st.divider()
+    # Shadow economy quadrant line
+    fig_sc.add_hline(y=analytics.NATIONAL_AVG_PERMITS * analytics.PERMIT_SPIKE_FACTOR,
+                     line_dash="dash", line_color="#FF2A2A", opacity=0.5,
+                     annotation_text="+26% DoS threshold", annotation_font_color="#FF2A2A")
+    fig_sc.add_vline(x=analytics.NATIONAL_AVG_BANK_TX * 0.75,
+                     line_dash="dash", line_color="#FF9800", opacity=0.5,
+                     annotation_text="Banking floor 75%", annotation_font_color="#FF9800")
+    plotly_dark_layout(fig_sc, 380)
+    st.plotly_chart(fig_sc, use_container_width=True)
 
-    nbh_rows = load_nbh_for_gov(gov_id) if gov_id else []
-    if not nbh_rows:
-        st.warning("No neighborhood data loaded. Click **Refresh Neighborhood Data** in the sidebar.")
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TAB 2 — GOVERNORATE DRILL-DOWN
+# ──────────────────────────────────────────────────────────────────────────────
+with tab_gov:
+    gov_rows2 = load_latest_gov()
+    if not gov_rows2:
+        st.info("No data available.")
         st.stop()
 
-    nbh_df = enrich_df(pd.DataFrame(nbh_rows))
+    gov_df2  = enrich_df(pd.DataFrame(gov_rows2))
+    gov_names2 = sorted([r["name"] for r in gov_rows2])
 
-    # Compute map center and zoom from neighborhood bounding box
-    lat_min, lat_max = nbh_df["lat"].min(), nbh_df["lat"].max()
-    lon_min, lon_max = nbh_df["lon"].min(), nbh_df["lon"].max()
+    g_col1, g_col2 = st.columns([1, 3])
+    with g_col1:
+        selected_gov = st.selectbox("Select Governorate", gov_names2, key="gov_select2")
+
+    gov_id2   = _gov_id_from_name(selected_gov)
+    nbh_rows2 = load_nbh_for_gov(gov_id2) if gov_id2 else []
+
+    if not nbh_rows2:
+        st.info("No neighborhood data for this governorate yet.")
+        st.stop()
+
+    nbh_df2 = enrich_df(pd.DataFrame(nbh_rows2))
+
+    # Auto-zoom bounding box
+    lat_vals = nbh_df2["lat"].tolist()
+    lon_vals = nbh_df2["lon"].tolist()
+    lat_min, lat_max = min(lat_vals), max(lat_vals)
+    lon_min, lon_max = min(lon_vals), max(lon_vals)
     center_lat = (lat_min + lat_max) / 2
     center_lon = (lon_min + lon_max) / 2
     lat_span   = max(lat_max - lat_min, 0.05)
-    zoom_level = max(7, min(12, round(8.5 - lat_span * 3)))
+    zoom_level2 = max(7, min(12, round(8.5 - lat_span * 3)))
 
-    # Neighborhood heatmap — zoomable
-    st.subheader("Neighborhood Heat Map (Zoomable)")
-    fig_nbh_map = px.scatter_map(
-        nbh_df,
-        lat="lat", lon="lon",
-        size="heat_score",
-        color="heat_score",
-        color_continuous_scale=["#2ca02c", "#e7ba52", "#ff7f0e", "#d62728"],
-        range_color=[0, 100],
-        hover_name="neighborhood_name",
-        hover_data={
-            "heat_score": ":.1f",
-            "neighborhood_type": True,
-            "building_permits_count": True,
-            "bank_transactions_count": True,
-            "ntl_value": ":.2f",
-            "spatial_permit_weight": ":.3f",
-            "hyper_local_stress_flag": True,
-            "lat": False, "lon": False,
-        },
-        labels={
-            "heat_score": "Heat Score",
-            "neighborhood_type": "Zone Type",
-            "building_permits_count": "NTL-Weighted Permits",
-            "bank_transactions_count": "Bank Transactions",
-            "ntl_value": "NTL (nW/cm²/sr)",
-            "spatial_permit_weight": "NTL Weight",
-            "hyper_local_stress_flag": "Hyper-Local Stress",
-        },
-        text="neighborhood_name",
-        zoom=zoom_level,
-        center={"lat": center_lat, "lon": center_lon},
-        map_style="carto-positron",
-        size_max=45,
-    )
-    fig_nbh_map.update_traces(textposition="top center", textfont_size=11)
-    fig_nbh_map.update_layout(
-        margin={"r": 0, "t": 0, "l": 0, "b": 0},
-        height=500,
-        coloraxis_colorbar=dict(title="Heat Score"),
-    )
-    st.plotly_chart(fig_nbh_map, use_container_width=True)
-    st.caption("🔍 Scroll to zoom · Click & drag to pan · Hover for signals · Switch to **Neighborhood** view for deep-dive")
+    map_col2, panel_col2 = st.columns([2.4, 1])
 
-    st.divider()
+    with map_col2:
+        fig_nbh_map = px.scatter_map(
+            nbh_df2,
+            lat="lat", lon="lon",
+            size="heat_score",
+            color="heat_score",
+            color_continuous_scale=["#00C851", "#E7BA52", "#FF9800", "#FF2A2A"],
+            range_color=[0, 100],
+            hover_name="neighborhood_name",
+            hover_data={
+                "heat_score": ":.1f",
+                "neighborhood_type": True,
+                "building_permits_count": True,
+                "bank_transactions_count": True,
+                "ntl_value": ":.2f",
+                "spatial_permit_weight": ":.3f",
+                "hyper_local_stress_flag": True,
+                "lat": False, "lon": False,
+            },
+            labels={
+                "heat_score": "Heat Score",
+                "neighborhood_type": "Zone Type",
+                "building_permits_count": "NTL-Weighted Permits",
+                "bank_transactions_count": "Banking Activity",
+                "ntl_value": "NTL (nW/cm²/sr)",
+                "spatial_permit_weight": "NTL Weight",
+                "hyper_local_stress_flag": "Hyper-Local Stress",
+            },
+            text="neighborhood_name",
+            zoom=zoom_level2,
+            center={"lat": center_lat, "lon": center_lon},
+            map_style=MAP_STYLE,
+            size_max=45,
+        )
+        fig_nbh_map.update_traces(textposition="top center", textfont=dict(size=10, color="#C9D1D9"))
+        fig_nbh_map.update_layout(
+            paper_bgcolor="#0D1117",
+            font=dict(color="#C9D1D9"),
+            height=520,
+            margin=dict(r=0, t=0, l=0, b=0),
+            coloraxis_colorbar=dict(
+                title="Heat Score",
+                tickfont=dict(color="#C9D1D9"),
+                bgcolor="#161B22", bordercolor="#21262D",
+            ),
+        )
+        st.plotly_chart(fig_nbh_map, use_container_width=True)
 
-    # KPI row
-    c1, c2, c3, c4 = st.columns(4)
-    with c1: st.metric("Neighborhoods", len(nbh_df))
-    with c2: st.metric("Hyper-Local Stress Flags", int(nbh_df.get("hyper_local_stress_flag", pd.Series([False]*len(nbh_df))).sum()))
-    with c3: st.metric("Shadow Economy Flags",     int(nbh_df["shadow_economy_flag"].sum()))
-    with c4: st.metric("Avg Neighborhood Score",   f"{nbh_df['heat_score'].mean():.1f}")
-
-    st.divider()
-
-    # Ranked neighborhood bar chart
-    col_l, col_r = st.columns(2)
-    with col_l:
-        st.subheader("Neighborhood Ranking")
-        nbh_s = nbh_df.sort_values("heat_score", ascending=True)
-        fig_nbh_bar = go.Figure(go.Bar(
-            x=nbh_s["heat_score"], y=nbh_s["neighborhood_name"], orientation="h",
-            marker_color=nbh_s["risk_colour"].tolist(),
-            text=nbh_s["heat_score"].apply(lambda x: f"{x:.1f}"), textposition="outside",
-            customdata=nbh_s["neighborhood_type"],
-            hovertemplate="%{y}<br>Heat Score: %{x:.1f}<br>Type: %{customdata}<extra></extra>",
+        # NTL-weighted permit distribution
+        st.markdown("#### 🛰️ NTL-WEIGHTED PERMIT DISTRIBUTION")
+        nbh_sorted = nbh_df2.sort_values("building_permits_count", ascending=True)
+        fig_permit = go.Figure()
+        fig_permit.add_trace(go.Bar(
+            x=nbh_sorted["building_permits_count"],
+            y=nbh_sorted["neighborhood_name"],
+            orientation="h",
+            marker=dict(
+                color=nbh_sorted["heat_score"],
+                colorscale=[[0,"#00C851"],[0.5,"#FF9800"],[1,"#FF2A2A"]],
+                showscale=True,
+                colorbar=dict(title="Heat Score", tickfont=dict(color="#C9D1D9")),
+            ),
+            text=nbh_sorted["building_permits_count"].apply(lambda x: f"{int(x):,}"),
+            textposition="outside",
+            textfont=dict(color="#C9D1D9", size=10),
         ))
-        fig_nbh_bar.update_layout(height=420, margin=dict(l=0, r=40, t=10, b=10),
-                                   xaxis=dict(range=[0, 115]), yaxis=dict(title=""),
-                                   plot_bgcolor="rgba(0,0,0,0)")
-        st.plotly_chart(fig_nbh_bar, use_container_width=True)
+        plotly_dark_layout(fig_permit, 320)
+        fig_permit.update_layout(xaxis_title="NTL-Spatially Weighted Permits", yaxis_title=None)
+        st.plotly_chart(fig_permit, use_container_width=True)
 
-    with col_r:
-        st.subheader("NTL-Weighted Permit Distribution")
-        st.markdown(
-            "Permits allocated spatially: `Nbh Permits = Gov Total × (Nbh NTL / Σ Gov NTL)`"
-        )
-        nbh_p = nbh_df.sort_values("building_permits_count", ascending=False)
-        fig_permits = px.bar(
-            nbh_p, x="neighborhood_name", y="building_permits_count",
-            color="spatial_permit_weight",
-            color_continuous_scale="Blues",
-            labels={"building_permits_count": "NTL-Weighted Permits",
-                    "neighborhood_name": "",
-                    "spatial_permit_weight": "NTL Weight"},
-            text="building_permits_count",
-        )
-        fig_permits.update_layout(height=420, margin=dict(l=0, r=0, t=10, b=60),
-                                   plot_bgcolor="rgba(0,0,0,0)", coloraxis_showscale=True)
-        fig_permits.update_xaxes(tickangle=45)
-        st.plotly_chart(fig_permits, use_container_width=True)
+    with panel_col2:
+        st.markdown("#### 🏙️ NEIGHBORHOOD RANKING")
+        nbh_sorted2 = nbh_df2.sort_values("heat_score", ascending=False)
+        for _, row in nbh_sorted2.iterrows():
+            label, _ = analytics.classify_risk(row["heat_score"])
+            cls = {"CRITICAL": "sig-critical", "HIGH": "sig-high",
+                   "MODERATE": "sig-moderate", "LOW": "sig-low"}.get(label, "sig-low")
+            flags_str = ""
+            if row.get("shadow_economy_flag"):
+                flags_str += '<span style="color:#FF2A2A;font-size:0.7rem;">● SE</span> '
+            if row.get("hyper_local_stress_flag"):
+                flags_str += '<span style="color:#FF9800;font-size:0.7rem;">● HS</span> '
+            st.markdown(
+                f'<div style="background:#161B22;border:1px solid #21262D;border-radius:6px;'
+                f'padding:8px 12px;margin:4px 0;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+                f'<span style="font-size:0.85rem;color:#C9D1D9;font-family:monospace;">'
+                f'{row["neighborhood_name"]}</span>'
+                f'<span class="sig-badge {cls}">{row["heat_score"]:.0f}</span>'
+                f'</div>'
+                f'<div style="margin-top:4px;font-size:0.75rem;color:#8B949E;">'
+                f'{row.get("neighborhood_type","").upper()} {flags_str}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
-    st.divider()
+        st.divider()
+        st.markdown("#### 🔬 INFORMALITY MATRIX")
+        matrix_cols = ["neighborhood_name", "listing_urgency_count",
+                       "gold_listings_count", "cash_only_count", "barter_count"]
+        matrix_cols_exist = [c for c in matrix_cols if c in nbh_df2.columns]
+        if matrix_cols_exist:
+            mat = nbh_df2[matrix_cols_exist].rename(columns={
+                "neighborhood_name": "Area",
+                "listing_urgency_count": "Urgency",
+                "gold_listings_count": "Gold",
+                "cash_only_count": "Cash",
+                "barter_count": "Barter",
+            }).set_index("Area")
+            st.dataframe(mat, use_container_width=True)
 
-    # Informality signals matrix
-    st.subheader("Informality Signals by Neighborhood")
-    fig_mat = go.Figure()
-    for metric, colour in [
-        ("listing_urgency_count", "#1f77b4"),
-        ("gold_listings_count",   "#e7ba52"),
-        ("cash_only_count",       "#ff7f0e"),
-        ("barter_count",          "#e377c2"),
-    ]:
-        if metric in nbh_df.columns:
-            fig_mat.add_trace(go.Bar(
-                name=metric.replace("_count", "").replace("_", " ").title(),
-                x=nbh_df["neighborhood_name"],
-                y=nbh_df[metric],
-                marker_color=colour,
-            ))
-    fig_mat.update_layout(barmode="group", height=320,
-                           margin=dict(l=0, r=0, t=10, b=60),
-                           legend=dict(orientation="h", y=1.1),
-                           plot_bgcolor="rgba(0,0,0,0)")
-    fig_mat.update_xaxes(tickangle=45)
-    st.plotly_chart(fig_mat, use_container_width=True)
 
-    st.divider()
-    st.subheader("Neighborhood Data Table")
-    show_cols = {
-        "neighborhood_name": "Neighborhood", "neighborhood_type": "Type",
-        "heat_score": "Heat Score", "risk_label": "Risk",
-        "ntl_value": "NTL", "building_permits_count": "Permits (NTL-weighted)",
-        "bank_transactions_count": "Bank Tx", "listing_urgency_count": "Urgency",
-        "gold_listings_count": "Gold", "cash_only_count": "Cash-Only",
-        "barter_count": "Barter", "shadow_economy_flag_str": "Shadow Econ",
-        "hyper_local_stress_flag_str": "Hyper-Stress",
-    }
-    available = {k: v for k, v in show_cols.items() if k in nbh_df.columns}
-    disp = nbh_df[list(available.keys())].rename(columns=available).copy()
-    if "Heat Score" in disp.columns:
-        disp["Heat Score"] = disp["Heat Score"].round(1)
-    if "NTL" in disp.columns:
-        disp["NTL"] = disp["NTL"].round(2)
+# ──────────────────────────────────────────────────────────────────────────────
+# TAB 3 — NEIGHBORHOOD DEEP-DIVE
+# ──────────────────────────────────────────────────────────────────────────────
+with tab_nbh:
+    n_col1, n_col2 = st.columns([1, 2])
+    with n_col1:
+        gov_rows3   = load_latest_gov()
+        gov_names3  = sorted([r["name"] for r in gov_rows3])
+        sel_gov3    = st.selectbox("Governorate", gov_names3, key="nbh_gov3")
+        gov_id3     = _gov_id_from_name(sel_gov3)
+        nbh_names3  = _nbh_names_for_gov(gov_id3) if gov_id3 else []
+        sel_nbh3    = st.selectbox("Neighborhood", nbh_names3, key="nbh_nbh3") if nbh_names3 else None
 
-    def _colour_row(row):
-        label = row.get("Risk", "")
-        bg = {"CRITICAL": "#ffd0d0", "HIGH": "#ffe8d0", "MODERATE": "#fff8d0", "LOW": "#d0f0d0"}.get(label, "")
-        return [f"background-color: {bg}" if bg else ""] * len(row)
-
-    st.dataframe(disp.style.apply(_colour_row, axis=1), use_container_width=True, hide_index=True)
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 3. NEIGHBORHOOD DEEP-DIVE
-# ─────────────────────────────────────────────────────────────────────────────
-elif view_mode == "📍 Neighborhood":
-    gov_id = _gov_id_from_name(selected_gov)
-    if not gov_id or not selected_nbh:
-        st.warning("Select a governorate and neighborhood in the sidebar.")
+    if not sel_nbh3:
+        st.info("Select a neighborhood to explore.")
         st.stop()
 
-    nbh_rows = load_nbh_for_gov(gov_id)
-    nbh_df   = pd.DataFrame(nbh_rows) if nbh_rows else pd.DataFrame()
-    if nbh_df.empty:
-        st.warning("No neighborhood data. Click Refresh in the sidebar.")
+    nbh_data3 = db.get_latest_data_by_neighborhood_name(sel_nbh3)
+    if not nbh_data3:
+        st.warning("No data for this neighborhood yet.")
         st.stop()
 
-    row = nbh_df[nbh_df["neighborhood_name"] == selected_nbh]
-    if row.empty:
-        st.warning(f"No data for {selected_nbh}.")
-        st.stop()
+    row3 = nbh_data3
+    label3, colour3 = analytics.classify_risk(row3.get("heat_score", 0))
+    cls3 = {"CRITICAL":"sig-critical","HIGH":"sig-high","MODERATE":"sig-moderate","LOW":"sig-low"}.get(label3,"sig-low")
 
-    r        = row.iloc[0].to_dict()
-    heat     = float(r["heat_score"])
-    label, colour = analytics.classify_risk(heat)
-    nbh_id   = int(r["nbh_id"])
-
-    st.title(f"📍 {selected_nbh} — {selected_gov}")
-    banner_bg = {"CRITICAL": "#d62728", "HIGH": "#ff7f0e", "MODERATE": "#d4a017", "LOW": "#2ca02c"}.get(label, "#666")
+    # Header
     st.markdown(
-        f"""<div style="background:{banner_bg};color:white;padding:12px 20px;border-radius:8px;margin-bottom:16px">
-        <b>Risk Level: {label}</b> &nbsp;|&nbsp; Heat Score: <b>{heat:.1f}/100</b>
-        &nbsp;|&nbsp; Zone Type: <b>{r.get('neighborhood_type','?').upper()}</b>
-        &nbsp;|&nbsp; Shadow Economy: <b>{"YES ⚠️" if r.get("shadow_economy_flag") else "No"}</b>
-        &nbsp;|&nbsp; Hyper-Local Stress: <b>{"YES 🔴" if r.get("hyper_local_stress_flag") else "No"}</b>
-        </div>""",
+        f'<div style="background:#161B22;border:1px solid #21262D;border-radius:8px;'
+        f'padding:16px 20px;margin-bottom:14px;">'
+        f'<div style="font-family:monospace;font-size:1.3rem;color:#00C851;font-weight:700;">'
+        f'{row3.get("neighborhood_name")} · {row3.get("gov_name")}</div>'
+        f'<div style="margin-top:6px;">'
+        f'<span class="sig-badge {cls3}">{label3} · {row3.get("heat_score",0):.0f}/100</span>'
+        f'<span style="margin-left:8px;color:#8B949E;font-size:0.8rem;">'
+        f'Zone type: {row3.get("neighborhood_type","").upper()}</span>'
+        f'</div></div>',
         unsafe_allow_html=True,
     )
 
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    with c1: st.metric("NTL Radiance",    f"{r.get('ntl_value', 0):.2f}", help="nW/cm²/sr")
-    with c2: st.metric("NTL Weight",      f"{r.get('spatial_permit_weight', 0):.3f}", help="Share of gov NTL → permit allocation weight")
-    with c3: st.metric("Allocated Permits", f"{r.get('building_permits_count', 0):,}", help="NTL-weighted from gov total")
-    with c4: st.metric("Bank Transactions", f"{r.get('bank_transactions_count', 0):,}")
-    with c5: st.metric("Gold Listings",   f"{r.get('gold_listings_count', 0):,}")
-    with c6: st.metric("Barter Listings", f"{r.get('barter_count', 0):,}", help="Currency-avoidance signal")
+    # Seasonal banners for this neighborhood
+    nbh_seasonal = analytics.detect_seasonal_signals(
+        row3.get("listing_urgency_count", 0) // 10,
+        row3.get("cash_only_count", 0),
+        row3.get("barter_count", 0),
+        row3.get("neighborhood_type", "mixed"),
+    )
+    if nbh_seasonal:
+        seasonal_banner(nbh_seasonal)
+
+    # Metrics row
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    m1.metric("Heat Score",  f'{row3.get("heat_score",0):.1f}',  "/ 100")
+    m2.metric("NTL",         f'{row3.get("ntl_value",0):.2f}',   "nW/cm²/sr")
+    m3.metric("Permits",     f'{int(row3.get("building_permits_count",0)):,}', "NTL-weighted")
+    m4.metric("Banking",     f'{int(row3.get("bank_transactions_count",0)):,}', "JoPACC proxy")
+    m5.metric("Cash-Only",   f'{int(row3.get("cash_only_count",0))}',           "كاش فقط")
+    m6.metric("Barter",      f'{int(row3.get("barter_count",0))}',              "بدل/مقايضة")
 
     st.divider()
 
-    # Signal interpretation
-    st.subheader("Signal Interpretation")
-    signals = analytics.get_signal_interpretation(r, is_neighborhood=True)
-    for sig in signals:
-        if sig.startswith(("⚠️", "🔴", "🏗️", "🏕️")):
-            st.error(sig)
-        elif sig.startswith(("🥇", "💵", "🔄", "📋")):
-            st.warning(sig)
-        else:
-            st.success(sig)
+    # History charts
+    nbh_hist = None
+    if row3.get("nbh_id"):
+        nbh_hist_rows = load_nbh_history(row3["nbh_id"])
+        if nbh_hist_rows:
+            nbh_hist = pd.DataFrame(nbh_hist_rows)
+            nbh_hist["recorded_at"] = pd.to_datetime(nbh_hist["recorded_at"])
 
-    # Spatial permit formula explainer
-    with st.expander("ℹ️ How permits are allocated to this neighborhood"):
-        gov_nbh_rows = nbh_df.copy()
-        total_ntl = gov_nbh_rows["ntl_value"].sum() if "ntl_value" in gov_nbh_rows.columns else 1
-        gov_total_permits = sum(gov_nbh_rows["building_permits_count"].fillna(0))
-        st.markdown(f"""
-**Formula:** `Neighborhood Permits = Gov Total Permits × (Neighborhood NTL / Σ Gov NTL)`
-
-| | Value |
-|---|---|
-| Gov total permits | **{gov_total_permits:,}** |
-| This neighborhood NTL | **{r.get('ntl_value', 0):.2f} nW/cm²/sr** |
-| Total Gov NTL | **{total_ntl:.2f} nW/cm²/sr** |
-| NTL weight | **{r.get('spatial_permit_weight', 0):.4f}** ({r.get('spatial_permit_weight', 0)*100:.1f}%) |
-| → Allocated permits | **{r.get('building_permits_count', 0):,}** |
-        """)
-
-    st.divider()
-
-    # Historical trends
-    st.subheader("12-Week Historical Trends")
-    history = load_nbh_history(nbh_id)
-    if history:
-        hist_df = pd.DataFrame(history)
-        hist_df["recorded_at"] = pd.to_datetime(hist_df["recorded_at"])
-        hist_df = hist_df.sort_values("recorded_at")
-
-        cl, cr = st.columns(2)
-        with cl:
-            fig_hs = make_subplots(specs=[[{"secondary_y": True}]])
-            fig_hs.add_trace(go.Scatter(x=hist_df["recorded_at"], y=hist_df["heat_score"],
-                                         name="Heat Score", line=dict(color=colour, width=2.5)), secondary_y=False)
-            fig_hs.add_trace(go.Scatter(x=hist_df["recorded_at"], y=hist_df["ntl_value"],
-                                         name="NTL Radiance", line=dict(color="#1f77b4", dash="dot")), secondary_y=True)
-            fig_hs.update_layout(title="Heat Score & NTL", height=300,
-                                   margin=dict(l=0, r=0, t=40, b=0), plot_bgcolor="rgba(248,248,248,0.5)",
-                                   legend=dict(orientation="h", y=-0.2))
-            fig_hs.update_yaxes(title_text="Heat Score", secondary_y=False)
-            fig_hs.update_yaxes(title_text="NTL", secondary_y=True)
+    if nbh_hist is not None and not nbh_hist.empty:
+        h1, h2 = st.columns(2)
+        with h1:
+            fig_hs = go.Figure(go.Scatter(
+                x=nbh_hist["recorded_at"], y=nbh_hist["heat_score"],
+                mode="lines+markers",
+                line=dict(color="#00C851", width=2),
+                fill="tozeroy", fillcolor="rgba(0,200,81,0.07)",
+                name="Heat Score",
+            ))
+            plotly_dark_layout(fig_hs, 240)
+            fig_hs.update_layout(title=dict(text="12-Week Heat Score Trend", font=dict(color="#8B949E",size=11)),
+                                  yaxis=dict(range=[0,100]))
             st.plotly_chart(fig_hs, use_container_width=True)
 
-        with cr:
-            fig_pm = make_subplots(specs=[[{"secondary_y": True}]])
-            fig_pm.add_trace(go.Bar(x=hist_df["recorded_at"], y=hist_df["building_permits_count"],
-                                     name="Permits (NTL-weighted)", marker_color="#ff7f0e", opacity=0.7), secondary_y=False)
-            fig_pm.add_trace(go.Scatter(x=hist_df["recorded_at"], y=hist_df["bank_transactions_count"],
-                                         name="Bank Transactions", line=dict(color="#2ca02c", width=2.5)), secondary_y=True)
-            fig_pm.update_layout(title="Permits vs. Bank Activity", height=300,
-                                   margin=dict(l=0, r=0, t=40, b=0), plot_bgcolor="rgba(248,248,248,0.5)",
-                                   legend=dict(orientation="h", y=-0.2))
-            st.plotly_chart(fig_pm, use_container_width=True)
+        with h2:
+            fig_ntl = go.Figure()
+            fig_ntl.add_trace(go.Scatter(
+                x=nbh_hist["recorded_at"], y=nbh_hist["ntl_value"],
+                mode="lines", name="NTL",
+                line=dict(color="#00BCD4", width=2),
+            ))
+            if "building_permits_count" in nbh_hist.columns:
+                fig_ntl.add_trace(go.Bar(
+                    x=nbh_hist["recorded_at"], y=nbh_hist["building_permits_count"],
+                    name="Permits", marker_color="rgba(0,200,81,0.4)",
+                    yaxis="y2",
+                ))
+                fig_ntl.update_layout(yaxis2=dict(overlaying="y", side="right", showgrid=False,
+                                                   tickfont=dict(color="#00C851"),
+                                                   title=dict(text="Permits", font=dict(color="#00C851"))))
+            plotly_dark_layout(fig_ntl, 240)
+            fig_ntl.update_layout(title=dict(text="NTL vs Building Permits", font=dict(color="#8B949E",size=11)))
+            st.plotly_chart(fig_ntl, use_container_width=True)
 
-        cl2, cr2 = st.columns(2)
-        with cl2:
-            fig_cash = px.area(hist_df, x="recorded_at", y=["cash_only_count", "barter_count"],
-                               title="Cash-Only & Barter Trends",
-                               labels={"recorded_at": "", "value": "Count", "variable": "Signal"},
-                               color_discrete_map={"cash_only_count": "#1f77b4", "barter_count": "#e377c2"})
-            fig_cash.update_layout(height=260, margin=dict(l=0, r=0, t=40, b=0),
-                                    plot_bgcolor="rgba(248,248,248,0.5)")
-            st.plotly_chart(fig_cash, use_container_width=True)
+        h3, h4 = st.columns(2)
+        with h3:
+            if "cash_only_count" in nbh_hist.columns and "barter_count" in nbh_hist.columns:
+                fig_cash = go.Figure()
+                fig_cash.add_trace(go.Scatter(
+                    x=nbh_hist["recorded_at"], y=nbh_hist["cash_only_count"],
+                    mode="lines", name="Cash-Only (كاش فقط)",
+                    line=dict(color="#FF9800", width=2),
+                ))
+                fig_cash.add_trace(go.Scatter(
+                    x=nbh_hist["recorded_at"], y=nbh_hist["barter_count"],
+                    mode="lines", name="Barter (بدل)",
+                    line=dict(color="#FF2A2A", width=2, dash="dot"),
+                ))
+                plotly_dark_layout(fig_cash, 240)
+                fig_cash.update_layout(title=dict(text="Cash & Barter Trend", font=dict(color="#8B949E",size=11)))
+                st.plotly_chart(fig_cash, use_container_width=True)
 
-        with cr2:
-            fig_gold = px.line(hist_df, x="recorded_at", y="gold_listings_count",
-                               title="Gold Listings (Wealth-Flight Signal)",
-                               labels={"recorded_at": "", "gold_listings_count": "Gold Listings"},
-                               color_discrete_sequence=["#e7ba52"])
-            fig_gold.update_layout(height=260, margin=dict(l=0, r=0, t=40, b=0),
-                                    plot_bgcolor="rgba(248,248,248,0.5)")
-            st.plotly_chart(fig_gold, use_container_width=True)
+        with h4:
+            if "gold_listings_count" in nbh_hist.columns:
+                fig_gold = go.Figure(go.Bar(
+                    x=nbh_hist["recorded_at"], y=nbh_hist["gold_listings_count"],
+                    marker_color="#E7BA52", opacity=0.85, name="Gold listings",
+                ))
+                plotly_dark_layout(fig_gold, 240)
+                fig_gold.update_layout(title=dict(text="🥇 Gold Listing Volume", font=dict(color="#8B949E",size=11)))
+                st.plotly_chart(fig_gold, use_container_width=True)
 
-    st.divider()
+    # Radar chart
+    comp_data = row3.get("components") or {}
+    if not comp_data:
+        hs = float(row3.get("heat_score", 50))
+        comp_data = {
+            "ntl_score": 50, "urgency_score": 50,
+            "permit_score": 50, "gold_score": 50, "cash_score": 50,
+        }
 
-    # Heat score radar
-    st.subheader("Heat Score Components")
-    res = analytics.compute_heat_score(
-        float(r.get("ntl_value", 0)), int(r.get("listing_urgency_count", 0)),
-        int(r.get("building_permits_count", 0)), int(r.get("bank_transactions_count", 1)),
-        int(r.get("gold_listings_count", 0)), int(r.get("cash_only_count", 0)),
-        is_neighborhood=True,
+    radar_cats  = ["NTL", "Urgency", "Permits", "Gold", "Cash-Only"]
+    radar_vals  = [
+        comp_data.get("ntl_score", 50),
+        comp_data.get("urgency_score", 50),
+        comp_data.get("permit_score", 50),
+        comp_data.get("gold_score", 50),
+        comp_data.get("cash_score", 50),
+    ]
+    fig_radar = go.Figure(go.Scatterpolar(
+        r=radar_vals + [radar_vals[0]],
+        theta=radar_cats + [radar_cats[0]],
+        fill="toself",
+        fillcolor="rgba(0,200,81,0.12)",
+        line=dict(color="#00C851", width=2),
+        marker=dict(color="#00C851", size=6),
+        name="Heat Components",
+    ))
+    fig_radar.update_layout(
+        polar=dict(
+            bgcolor="#161B22",
+            radialaxis=dict(range=[0,100], tickfont=dict(color="#8B949E"), gridcolor="#21262D"),
+            angularaxis=dict(tickfont=dict(color="#C9D1D9"), gridcolor="#21262D"),
+        ),
+        paper_bgcolor="#0D1117", font=dict(color="#C9D1D9"),
+        height=320, margin=dict(l=30, r=30, t=40, b=30),
+        title=dict(text="Heat Score Component Radar", font=dict(color="#8B949E", size=11)),
     )
-    comps = res["components"]
-    col_rad, col_tbl = st.columns([1, 1.2])
-    with col_rad:
-        fig_rad = go.Figure(go.Scatterpolar(
-            r=[comps["ntl_score"], comps["urgency_score"], comps["permit_score"],
-               comps["gold_score"], comps["cash_score"]],
-            theta=["NTL", "Urgency", "Permits/Bank", "Gold", "Cash-Only"],
-            fill="toself", marker_color=colour, line_color=colour,
-        ))
-        fig_rad.update_layout(polar=dict(radialaxis=dict(range=[0, 100])),
-                               showlegend=False, height=300, margin=dict(l=20, r=20, t=20, b=20))
-        st.plotly_chart(fig_rad, use_container_width=True)
-    with col_tbl:
-        comp_df = pd.DataFrame([
-            {"Component": "NTL Radiance",        "Score": comps["ntl_score"],     "Weight": "20%"},
-            {"Component": "Listing Urgency",      "Score": comps["urgency_score"], "Weight": "20%"},
-            {"Component": "Permit / Bank Ratio",  "Score": comps["permit_score"],  "Weight": "25%"},
-            {"Component": "Gold Listings",        "Score": comps["gold_score"],    "Weight": "15%"},
-            {"Component": "Cash-Only Listings",   "Score": comps["cash_score"],    "Weight": "20%"},
-        ])
-        st.dataframe(
-            comp_df, use_container_width=True, hide_index=True,
-            column_config={"Score": st.column_config.ProgressColumn(
-                "Score (0–100)", min_value=0, max_value=100, format="%.0f")},
-        )
+    st.plotly_chart(fig_radar, use_container_width=True)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 4. CONTRAST TOOL — two-neighborhood side-by-side
-# ─────────────────────────────────────────────────────────────────────────────
-elif view_mode == "⚖️ Contrast":
-    if not contrast_nbh_a or not contrast_nbh_b:
-        st.warning("Select two neighborhoods in the sidebar to compare.")
-        st.stop()
-    if contrast_nbh_a == contrast_nbh_b:
-        st.warning("Select two **different** neighborhoods to compare.")
-        st.stop()
-
-    row_a = db.get_latest_data_by_neighborhood_name(contrast_nbh_a)
-    row_b = db.get_latest_data_by_neighborhood_name(contrast_nbh_b)
-
-    if not row_a or not row_b:
-        st.warning("One or both neighborhoods have no data. Click Refresh.")
-        st.stop()
-
-    st.title("⚖️ Neighborhood Contrast")
-    st.markdown(f"### {contrast_nbh_a} vs. {contrast_nbh_b}")
-
-    # Shadow Economy Gap
-    gap_result = analytics.shadow_economy_gap(row_a, row_b)
-    gap_colour = {"HIGH": "#d62728", "MODERATE": "#ff7f0e", "LOW": "#2ca02c"}[gap_result["severity"]]
+    # NTL spatial weight explainer
+    st.markdown("#### 🛰️ SPATIAL PERMIT WEIGHTING EXPLAINER")
+    sw = row3.get("spatial_permit_weight") or 0
+    ntl_v = row3.get("ntl_value") or row3.get("ntl_baseline") or 0
+    permits_v = row3.get("building_permits_count") or 0
     st.markdown(
-        f"""<div style="background:{gap_colour};color:white;padding:12px 20px;border-radius:8px;margin-bottom:16px">
-        <b>Shadow Economy Gap: {gap_result['severity']}</b> &nbsp;|&nbsp;
-        Gap Score: <b>{gap_result['gap']:.1f}</b> &nbsp;|&nbsp;
-        More Informal: <b>{gap_result['more_informal']}</b>
-        &nbsp;(A={gap_result['index_a']:.1f} vs B={gap_result['index_b']:.1f})
-        </div>""",
+        f'<div class="kpi-panel" style="font-family:monospace;font-size:0.85rem;">'
+        f'NTL Weight: <span style="color:#00C851;">{sw:.4f}</span><br>'
+        f'Formula: <span style="color:#00BCD4;">Nbh Permits = Gov Total × (Nbh NTL / Σ Gov NTL)</span><br>'
+        f'= Gov Total × ({ntl_v:.2f} / Σ Gov NTL) = <span style="color:#00C851;">{int(permits_v):,} permits</span>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
-    # KPI columns
-    metrics = [
-        ("Heat Score",         "heat_score",               ""),
-        ("NTL Radiance",       "ntl_value",                " nW/cm²/sr"),
-        ("Permits (NTL-wtd)", "building_permits_count",   ""),
-        ("Bank Transactions",  "bank_transactions_count",  ""),
-        ("Urgency Listings",   "listing_urgency_count",    ""),
-        ("Gold Listings",      "gold_listings_count",       ""),
-        ("Cash-Only",          "cash_only_count",           ""),
-        ("Barter",             "barter_count",              ""),
-    ]
+    # Signal interpretation
+    st.markdown("#### 🔍 SIGNAL ANALYSIS")
+    sigs3 = analytics.get_signal_interpretation(row3, is_neighborhood=True)
+    for sig in sigs3:
+        st.markdown(sig)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TAB 4 — CONTRAST
+# ──────────────────────────────────────────────────────────────────────────────
+with tab_contrast:
+    st.markdown("#### ⚖️ NEIGHBORHOOD CONTRAST TOOL")
+    st.caption("Compare two neighborhoods across all informality signals. Shadow Economy Gap = divergence in informal economic activity.")
+
+    all_nbh_rows4 = load_all_nbh()
+    if not all_nbh_rows4:
+        st.info("No neighborhood data available.")
+        st.stop()
+
+    all_nbh_names4 = sorted(set(r["neighborhood_name"] for r in all_nbh_rows4))
 
     ca, cb = st.columns(2)
-    heat_a = float(row_a.get("heat_score", 0))
-    heat_b = float(row_b.get("heat_score", 0))
-    label_a, colour_a = analytics.classify_risk(heat_a)
-    label_b, colour_b = analytics.classify_risk(heat_b)
-
     with ca:
-        st.markdown(
-            f'<div style="background:{colour_a};color:white;padding:8px 16px;border-radius:6px;text-align:center;">'
-            f'<b>{contrast_nbh_a}</b><br>{row_a.get("gov_name","")}<br>'
-            f'{label_a} — {heat_a:.1f}</div>', unsafe_allow_html=True)
-        st.markdown("")
-        for lbl, field, unit in metrics:
-            val = float(row_a.get(field) or 0)
-            st.metric(lbl, f"{val:,.1f}{unit}")
-
+        nbh_a_name = st.selectbox("Neighborhood A", all_nbh_names4,
+                                   index=0, key="contrast_a")
     with cb:
+        default_b = min(1, len(all_nbh_names4) - 1)
+        nbh_b_name = st.selectbox("Neighborhood B", all_nbh_names4,
+                                   index=default_b, key="contrast_b")
+
+    row_a = db.get_latest_data_by_neighborhood_name(nbh_a_name)
+    row_b = db.get_latest_data_by_neighborhood_name(nbh_b_name)
+
+    if not row_a or not row_b:
+        st.warning("Could not load data for one or both neighborhoods.")
+        st.stop()
+
+    gap_result = analytics.shadow_economy_gap(row_a, row_b)
+    sev        = gap_result["severity"]
+    sev_cls    = {"HIGH": "sig-critical", "MODERATE": "sig-high", "LOW": "sig-low"}.get(sev, "sig-low")
+    sev_icon   = {"HIGH": "🔴", "MODERATE": "🟡", "LOW": "🟢"}.get(sev, "")
+
+    # Gap banner
+    st.markdown(
+        f'<div style="background:#161B22;border:2px solid #21262D;border-radius:10px;'
+        f'padding:18px 24px;text-align:center;margin:12px 0;">'
+        f'<div style="font-family:monospace;color:#8B949E;font-size:0.8rem;text-transform:uppercase;'
+        f'letter-spacing:0.1em;">Shadow Economy Gap Score</div>'
+        f'<div style="font-family:monospace;font-size:2.8rem;font-weight:700;color:#00C851;">'
+        f'{gap_result["gap"]:.1f}</div>'
+        f'<span class="sig-badge {sev_cls}">{sev_icon} {sev} DIVERGENCE</span>'
+        f'<div style="color:#8B949E;font-size:0.82rem;margin-top:8px;">'
+        f'More informal: <strong style="color:#FF9800;">{gap_result["more_informal"]}</strong></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Side-by-side KPI comparison
+    col_a, col_mid, col_b = st.columns([2, 1, 2])
+    label_a, _ = analytics.classify_risk(row_a.get("heat_score", 0))
+    label_b, _ = analytics.classify_risk(row_b.get("heat_score", 0))
+
+    def delta_arrow(v_a, v_b):
+        if v_a > v_b: return "↑", "#FF2A2A"
+        if v_a < v_b: return "↓", "#00C851"
+        return "=", "#8B949E"
+
+    with col_a:
+        cls_a = {"CRITICAL":"sig-critical","HIGH":"sig-high","MODERATE":"sig-moderate","LOW":"sig-low"}.get(label_a,"sig-low")
         st.markdown(
-            f'<div style="background:{colour_b};color:white;padding:8px 16px;border-radius:6px;text-align:center;">'
-            f'<b>{contrast_nbh_b}</b><br>{row_b.get("gov_name","")}<br>'
-            f'{label_b} — {heat_b:.1f}</div>', unsafe_allow_html=True)
-        st.markdown("")
-        for lbl, field, unit in metrics:
-            val_a = float(row_a.get(field) or 0)
-            val_b = float(row_b.get(field) or 0)
-            delta = val_b - val_a
-            st.metric(lbl, f"{val_b:,.1f}{unit}",
-                      delta=f"{delta:+.1f} vs {contrast_nbh_a}",
-                      delta_color="inverse" if field in ("heat_score", "cash_only_count",
-                                                          "barter_count", "gold_listings_count") else "normal")
+            f'<div style="text-align:center;font-family:monospace;font-size:1.1rem;'
+            f'color:#00C851;font-weight:700;">{nbh_a_name}</div>'
+            f'<div style="text-align:center;margin-bottom:10px;">'
+            f'<span class="sig-badge {cls_a}">{label_a} · {row_a.get("heat_score",0):.0f}</span>'
+            f'<span style="color:#8B949E;font-size:0.75rem;margin-left:8px;">'
+            f'{row_a.get("neighborhood_type","").upper()}</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(kpi_html("NTL Radiance",    f'{row_a.get("ntl_value",0):.2f}',       "nW/cm²/sr"), unsafe_allow_html=True)
+        st.markdown(kpi_html("Permits",         f'{int(row_a.get("building_permits_count",0)):,}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Banking",         f'{int(row_a.get("bank_transactions_count",0)):,}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Gold Listings",   f'{int(row_a.get("gold_listings_count",0))}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Cash-Only",       f'{int(row_a.get("cash_only_count",0))}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Barter",          f'{int(row_a.get("barter_count",0))}'), unsafe_allow_html=True)
 
-    st.divider()
+    with col_mid:
+        st.markdown("<br><br>", unsafe_allow_html=True)
+        kpis = [
+            ("ntl_value", row_a, row_b),
+            ("building_permits_count", row_a, row_b),
+            ("bank_transactions_count", row_a, row_b),
+            ("gold_listings_count", row_a, row_b),
+            ("cash_only_count", row_a, row_b),
+            ("barter_count", row_a, row_b),
+        ]
+        for key, ra, rb in kpis:
+            arr, col = delta_arrow(ra.get(key, 0), rb.get(key, 0))
+            st.markdown(
+                f'<div style="text-align:center;font-size:1.4rem;color:{col};'
+                f'margin:14px 0;font-weight:700;">{arr}</div>',
+                unsafe_allow_html=True,
+            )
 
-    # Side-by-side radar comparison
-    st.subheader("Component Radar Comparison")
-    res_a = analytics.compute_heat_score(
-        float(row_a.get("ntl_value") or 0), int(row_a.get("listing_urgency_count") or 0),
-        int(row_a.get("building_permits_count") or 0), int(row_a.get("bank_transactions_count") or 1),
-        int(row_a.get("gold_listings_count") or 0), int(row_a.get("cash_only_count") or 0),
-        is_neighborhood=True,
-    )
-    res_b = analytics.compute_heat_score(
-        float(row_b.get("ntl_value") or 0), int(row_b.get("listing_urgency_count") or 0),
-        int(row_b.get("building_permits_count") or 0), int(row_b.get("bank_transactions_count") or 1),
-        int(row_b.get("gold_listings_count") or 0), int(row_b.get("cash_only_count") or 0),
-        is_neighborhood=True,
-    )
-    theta = ["NTL", "Urgency", "Permits/Bank", "Gold", "Cash-Only"]
+    with col_b:
+        cls_b = {"CRITICAL":"sig-critical","HIGH":"sig-high","MODERATE":"sig-moderate","LOW":"sig-low"}.get(label_b,"sig-low")
+        st.markdown(
+            f'<div style="text-align:center;font-family:monospace;font-size:1.1rem;'
+            f'color:#00C851;font-weight:700;">{nbh_b_name}</div>'
+            f'<div style="text-align:center;margin-bottom:10px;">'
+            f'<span class="sig-badge {cls_b}">{label_b} · {row_b.get("heat_score",0):.0f}</span>'
+            f'<span style="color:#8B949E;font-size:0.75rem;margin-left:8px;">'
+            f'{row_b.get("neighborhood_type","").upper()}</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(kpi_html("NTL Radiance",    f'{row_b.get("ntl_value",0):.2f}',       "nW/cm²/sr"), unsafe_allow_html=True)
+        st.markdown(kpi_html("Permits",         f'{int(row_b.get("building_permits_count",0)):,}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Banking",         f'{int(row_b.get("bank_transactions_count",0)):,}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Gold Listings",   f'{int(row_b.get("gold_listings_count",0))}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Cash-Only",       f'{int(row_b.get("cash_only_count",0))}'), unsafe_allow_html=True)
+        st.markdown(kpi_html("Barter",          f'{int(row_b.get("barter_count",0))}'), unsafe_allow_html=True)
 
-    fig_radar = go.Figure()
-    fig_radar.add_trace(go.Scatterpolar(
-        r=[res_a["components"][k] for k in ["ntl_score", "urgency_score", "permit_score", "gold_score", "cash_score"]],
-        theta=theta, fill="toself", name=contrast_nbh_a, marker_color=colour_a,
+    # Stacked radar
+    cats_r = ["NTL", "Urgency", "Permits", "Gold", "Cash-Only"]
+    def _get_comp(row):
+        hs = row.get("heat_score", 50)
+        return [
+            min(row.get("ntl_value", 5) / 20 * 100, 100),
+            min(row.get("listing_urgency_count", 50) / 300 * 100, 100),
+            min(row.get("building_permits_count", 100) / 700 * 100, 100),
+            min(row.get("gold_listings_count", 20) / 80 * 100, 100),
+            min(row.get("cash_only_count", 20) / 100 * 100, 100),
+        ]
+
+    vals_a = _get_comp(row_a)
+    vals_b = _get_comp(row_b)
+
+    fig_r2 = go.Figure()
+    fig_r2.add_trace(go.Scatterpolar(
+        r=vals_a + [vals_a[0]], theta=cats_r + [cats_r[0]],
+        fill="toself", fillcolor="rgba(0,200,81,0.12)",
+        line=dict(color="#00C851", width=2), name=nbh_a_name,
     ))
-    fig_radar.add_trace(go.Scatterpolar(
-        r=[res_b["components"][k] for k in ["ntl_score", "urgency_score", "permit_score", "gold_score", "cash_score"]],
-        theta=theta, fill="toself", name=contrast_nbh_b, marker_color=colour_b,
-        opacity=0.75,
+    fig_r2.add_trace(go.Scatterpolar(
+        r=vals_b + [vals_b[0]], theta=cats_r + [cats_r[0]],
+        fill="toself", fillcolor="rgba(0,188,212,0.12)",
+        line=dict(color="#00BCD4", width=2), name=nbh_b_name,
     ))
-    fig_radar.update_layout(polar=dict(radialaxis=dict(range=[0, 100])),
-                             showlegend=True, height=380,
-                             legend=dict(orientation="h", y=-0.1),
-                             margin=dict(l=40, r=40, t=20, b=40))
-    st.plotly_chart(fig_radar, use_container_width=True)
+    fig_r2.update_layout(
+        polar=dict(
+            bgcolor="#161B22",
+            radialaxis=dict(range=[0,100], tickfont=dict(color="#8B949E"), gridcolor="#21262D"),
+            angularaxis=dict(tickfont=dict(color="#C9D1D9"), gridcolor="#21262D"),
+        ),
+        paper_bgcolor="#0D1117", font=dict(color="#C9D1D9"),
+        height=360, margin=dict(l=30, r=30, t=50, b=30),
+        legend=dict(bgcolor="#161B22", bordercolor="#21262D", font=dict(color="#C9D1D9")),
+        title=dict(text="Signal Radar Comparison", font=dict(color="#8B949E", size=11)),
+    )
+    st.plotly_chart(fig_r2, use_container_width=True)
 
+    # Signal bar comparison
+    bar_keys = ["ntl_value", "listing_urgency_count", "building_permits_count",
+                "gold_listings_count", "cash_only_count", "barter_count"]
+    bar_labels = ["NTL", "Urgency", "Permits", "Gold", "Cash-Only", "Barter"]
+    vals_bar_a = [float(row_a.get(k, 0) or 0) for k in bar_keys]
+    vals_bar_b = [float(row_b.get(k, 0) or 0) for k in bar_keys]
+
+    fig_bar2 = go.Figure()
+    fig_bar2.add_trace(go.Bar(name=nbh_a_name, x=bar_labels, y=vals_bar_a,
+                              marker_color="#00C851", opacity=0.85))
+    fig_bar2.add_trace(go.Bar(name=nbh_b_name, x=bar_labels, y=vals_bar_b,
+                              marker_color="#00BCD4", opacity=0.85))
+    plotly_dark_layout(fig_bar2, 300)
+    fig_bar2.update_layout(barmode="group",
+                            title=dict(text="Signal-by-Signal Comparison", font=dict(color="#8B949E",size=11)),
+                            legend=dict(bgcolor="#161B22", bordercolor="#21262D"))
+    st.plotly_chart(fig_bar2, use_container_width=True)
+
+    # Signal analysis side by side
+    sa_a, sa_b = st.columns(2)
+    with sa_a:
+        st.markdown(f"**{nbh_a_name} — Signal Analysis**")
+        for sig in analytics.get_signal_interpretation(row_a, is_neighborhood=True):
+            st.markdown(sig)
+    with sa_b:
+        st.markdown(f"**{nbh_b_name} — Signal Analysis**")
+        for sig in analytics.get_signal_interpretation(row_b, is_neighborhood=True):
+            st.markdown(sig)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TAB 5 — DATA SOURCES
+# ──────────────────────────────────────────────────────────────────────────────
+with tab_sources:
+    st.markdown("#### 📡 DATA SOURCES & METHODOLOGY")
+
+    ntl_status = verify_credentials()
+
+    s1, s2 = st.columns(2)
+
+    with s1:
+        status_col = "#00C851" if ntl_status["status"] == "ok" else "#FF9800"
+        status_txt = ntl_status.get("message", "Unknown")
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">🛰️ NASA VIIRS Night-Time Light</div>'
+            f'<div style="color:{status_col};font-family:monospace;font-size:0.9rem;">'
+            f'{status_txt}</div>'
+            f'<div class="kpi-sub">Dataset: VNP46A2 Monthly Composite · User: {ntl_status.get("user", "shahrouri77")}<br>'
+            f'Method: NASA CMR API → calibrated 2026 baselines + trend factors<br>'
+            f'Status: <span style="color:{status_col};">{"CONNECTED" if ntl_status["status"]=="ok" else "BASELINE MODE"}</span></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">📋 DoS Building Permits</div>'
+            f'<div class="kpi-value" style="font-size:1rem;">5,040 /month</div>'
+            f'<div class="kpi-sub">Source: Jordan Department of Statistics<br>'
+            f'Confirmed: +26% spike Jan-Feb 2026<br>'
+            f'Method: DoS API → PDF extraction → calibrated 2026 gov-level estimates<br>'
+            f'National coverage: Amman 38%, Zarqa 14%, Irbid 11%, Balqa 8%</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">🏦 Banking Activity (JoPACC Proxy)</div>'
+            f'<div class="kpi-value" style="font-size:1rem;">11.83M tx/mo</div>'
+            f'<div class="kpi-sub">Source: JoPACC January 2026 report<br>'
+            f'2.85M mobile wallet users nationally<br>'
+            f'Method: Downscaled by pop. share × digital literacy weight<br>'
+            f'+ Arab Bank / Housing Bank / JIB / Etihad branch density (ATM count proxy)</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+    with s2:
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">🛒 OpenSooq Marketplace Signals</div>'
+            f'<div class="kpi-value" style="font-size:1rem;">5 Category Families</div>'
+            f'<div class="kpi-sub">'
+            f'1. Hybrid Cars (Prius/Avante/Niro) — Middle-class thermometer<br>'
+            f'2. Gold & Watches (21K, Rolex, Cartier) — Savings proxy<br>'
+            f'3. Commercial Vehicles (Bongo, Porter) — Production proxy<br>'
+            f'4. Livestock — Eid/cross-border proxy<br>'
+            f'5. Power Tools — Informal construction proxy<br><br>'
+            f'<strong style="color:#00C851;">Keyword Stress Matrix:</strong><br>'
+            f'مستعجل (5pt) · بداعي السفر (6pt) · حرق أسعار (7pt) · للجادين فقط (4pt)<br>'
+            f'<strong style="color:#FF9800;">Keyword Shadow Matrix:</strong><br>'
+            f'بدل (10pt) · كاش فقط (7pt) · خلو (6pt) · تكملة أقساط (8pt)<br>'
+            f'<strong style="color:#00BCD4;">Seasonal:</strong> تأجيل القروض · الأضحية'
+            f'</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">📊 DoS Macroeconomic Indicators</div>'
+            f'<div class="kpi-sub">'
+            f'GDP Growth: 2.6% (Q1 2026)<br>'
+            f'CPI: 108.4 (Apr 2026)<br>'
+            f'Gold: 96.2 JOD/gram (May 2026)<br>'
+            f'Trade Balance: -624M JOD (Mar 2026)<br>'
+            f'Source: jdp.dos.gov.jo (JS-rendered, falls back to calibrated baselines)'
+            f'</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f'<div class="kpi-panel">'
+            f'<div class="kpi-title">⚠️ Data Transparency</div>'
+            f'<div class="kpi-sub">'
+            f'<strong style="color:#FF2A2A;">REAL data:</strong> '
+            f'NASA NTL (credentials verified), OpenSooq live scraping (when enabled), '
+            f'DoS national permit totals, JoPACC wallet totals, Gold price<br><br>'
+            f'<strong style="color:#FF9800;">CALIBRATED estimates:</strong> '
+            f'Per-governorate permit breakdown (from DoS 2024 distribution ratios), '
+            f'Bank transaction estimates (JoPACC downscaling model), '
+            f'NTL neighborhood baselines (from VIIRS pixel analysis)<br><br>'
+            f'<strong style="color:#00C851;">MODELLED:</strong> '
+            f'All neighborhood-level signals when OpenSooq live mode is OFF '
+            f'(default — rate-limited). Set use_live=True in harvester to enable.'
+            f'</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    # DoS indicators table
     st.divider()
-
-    # Bar comparison chart
-    st.subheader("Signal-by-Signal Comparison")
-    compare_metrics = [
-        ("Urgency Listings",  "listing_urgency_count"),
-        ("Gold Listings",     "gold_listings_count"),
-        ("Cash-Only",         "cash_only_count"),
-        ("Barter",            "barter_count"),
-        ("Permits (wtd.)",    "building_permits_count"),
-        ("Bank Transactions", "bank_transactions_count"),
-        ("NTL × 10",          "ntl_value"),
-    ]
-    labels = [m[0] for m in compare_metrics]
-    vals_a = [float(row_a.get(m[1]) or 0) * (10 if m[1] == "ntl_value" else 1) for m in compare_metrics]
-    vals_b = [float(row_b.get(m[1]) or 0) * (10 if m[1] == "ntl_value" else 1) for m in compare_metrics]
-
-    fig_comp = go.Figure()
-    fig_comp.add_trace(go.Bar(name=contrast_nbh_a, x=labels, y=vals_a, marker_color=colour_a))
-    fig_comp.add_trace(go.Bar(name=contrast_nbh_b, x=labels, y=vals_b, marker_color=colour_b, opacity=0.8))
-    fig_comp.update_layout(barmode="group", height=340,
-                            margin=dict(l=0, r=0, t=10, b=40),
-                            legend=dict(orientation="h", y=1.05),
-                            plot_bgcolor="rgba(0,0,0,0)")
-    st.plotly_chart(fig_comp, use_container_width=True)
-
-    st.divider()
-
-    # Signal interpretations side-by-side
-    sig_a = analytics.get_signal_interpretation(
-        {**row_a, "neighborhood_name": contrast_nbh_a}, is_neighborhood=True)
-    sig_b = analytics.get_signal_interpretation(
-        {**row_b, "neighborhood_name": contrast_nbh_b}, is_neighborhood=True)
-
-    sa_col, sb_col = st.columns(2)
-    with sa_col:
-        st.markdown(f"**Signals — {contrast_nbh_a}**")
-        for s in sig_a:
-            if s.startswith(("⚠️", "🔴", "🏗️")):
-                st.error(s)
-            elif s.startswith(("🥇", "💵", "🔄")):
-                st.warning(s)
-            else:
-                st.success(s)
-    with sb_col:
-        st.markdown(f"**Signals — {contrast_nbh_b}**")
-        for s in sig_b:
-            if s.startswith(("⚠️", "🔴", "🏗️")):
-                st.error(s)
-            elif s.startswith(("🥇", "💵", "🔄")):
-                st.warning(s)
-            else:
-                st.success(s)
+    st.markdown("#### 📈 LATEST DoS INDICATORS")
+    dos_inds = db.get_latest_dos_indicators()
+    if dos_inds:
+        dos_df = pd.DataFrame(dos_inds)[["indicator_name", "indicator_value", "period"]]
+        dos_df.columns = ["Indicator", "Value", "Period"]
+        st.dataframe(dos_df, use_container_width=True, hide_index=True)
